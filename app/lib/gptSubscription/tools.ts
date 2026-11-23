@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { CcToolEvent } from '@/app/cc/types'
 import { answerPermission, requestPermission } from '../ccChannel'
 import { builtInMcpPermissionForTool } from '../cc/builtInMcp'
+import { AGENT_WAKE_SDK_TOOL_NAME, agentWakeMcpModelSurface, executeAgentWakeTool } from '../cc/agentWakeTool'
 import { loadMcpConfig } from '../ccMcp'
 import { getConversationSession } from '../havenTurns'
 import { createSelfhostMcpRuntime, type SelfhostMcpRuntime, type SelfhostMcpTool } from '../selfhost/mcp'
@@ -57,13 +58,21 @@ async function ask(sessionId: string, name: string, description: string, signal:
   finally { signal.removeEventListener('abort', cancel) }
 }
 
-export async function openGptTools(sessionId: string, overrides: Record<string, boolean> | undefined, signal: AbortSignal) {
-  const runtime = await createSelfhostMcpRuntime(signal, overrides, { interactive: true, sessionId })
+export async function openGptTools(sessionId: string, overrides: Record<string, boolean> | undefined,
+  signal: AbortSignal, options?: { background: boolean; wakeStateKey?: string }) {
+  const runtime = options?.background ? null : await createSelfhostMcpRuntime(signal, overrides, { interactive: true, sessionId })
+  const available = [...(runtime?.tools || [])]
+  if (options?.wakeStateKey) {
+    const surface = agentWakeMcpModelSurface()
+    const tool = surface.tools[0]
+    available.push({ name: AGENT_WAKE_SDK_TOOL_NAME, remoteName: tool.name, serverName: surface.name,
+      description: tool.description, input_schema: tool.inputSchema, builtIn: true, saveResults: true })
+  }
   const tools = new Map<string, SelfhostMcpTool>()
   const groups = new Map<string, GptToolNamespace>()
   const calls = new Set<string>()
   const attempted = new Set<string>()
-  for (const tool of runtime.tools) {
+  for (const tool of available) {
     const name = id('mcp', tool.name)
     const namespace = id('server', tool.serverName)
     const group = groups.get(namespace) || {
@@ -77,8 +86,8 @@ export async function openGptTools(sessionId: string, overrides: Record<string, 
   }
   return {
     namespaces: [...groups.values()],
-    warnings: runtime.warnings,
-    close: () => runtime.close(),
+    warnings: runtime?.warnings || [],
+    close: async () => runtime?.close(),
     async execute(items: GptToolItem[], emit: (tool: CcToolEvent, saveResult?: boolean) => void): Promise<GptToolItem[]> {
       const pending = items.filter(item => item.type === 'function_call')
       const batch = new Set<string>()
@@ -117,7 +126,12 @@ export async function openGptTools(sessionId: string, overrides: Record<string, 
         if (calls.size > MAX_CALLS) error = '本轮工具调用已达上限，未执行。'
         else if (!tool || !validNamespace) error = '此 MCP 工具未启用或不属于当前服务，未执行。'
         else if (!input) error = 'MCP 工具参数无效或过大，未执行。'
-        else {
+        else if (options?.wakeStateKey && tool.name === AGENT_WAKE_SDK_TOOL_NAME) {
+          const reply = executeAgentWakeTool(options.wakeStateKey, input)
+          status = reply.isError ? 'error' : 'completed'
+          if (reply.isError) error = reply.content[0].text
+          else result = reply.content[0].text
+        } else if (runtime) {
           const key = canonicalJson({ name: tool.name, input })
           if (attempted.has(key)) error = '本轮已经处理过同一个操作，未重复执行。'
           else {

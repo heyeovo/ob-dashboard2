@@ -38,7 +38,7 @@ export function buildGptContext(input: {
   const persona = buildPersonaAppend(input.persona, input.session.prompt_module_overrides)
   const window = composeWindowPersonaAppend(persona, input.session, input.session.session_id, input.rollingAppend)
   const capability = input.wake
-    ? '这是后台主动唤醒机会，用户没有发出新消息。你可以主动发一条消息；无需打扰时，回复 [agent_wake_noop]；希望消息低调送达时，把 [agent_wake_quiet] 放在正文开头。只能生成文字。'
+    ? '这是后台主动唤醒机会，用户没有发出新消息。你可以主动发一条消息；无需打扰时，回复 [agent_wake_noop]；希望消息低调送达时，把 [agent_wake_quiet] 放在正文开头。可用的工具以本轮提供的定义为准。'
     : [
       input.image ? '可读取本轮附带的一张用户图片。' : '',
       input.mcpEnabled

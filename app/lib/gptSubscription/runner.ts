@@ -5,10 +5,12 @@ import { getPersona } from '../havenPersonas'
 import { recallForPrompt } from '../havenRecall'
 import { estimateTextTokens, splitRecallModules } from '../recallDisplay'
 import { resolveRecallEnabled } from '../recallMode'
-import { beginAgentWakeRun, getConversationSession, getTurnByRequestId, listAllTurns, patchConversationSessionState,
+import { beginAgentWakeRun, getAgentWakeSchedule, getConversationSession, getTurnByRequestId, listAllTurns, patchConversationSessionState,
   recordTurnStrict, type HavenTurn, type StrictRecordTurnInput } from '../havenTurns'
 import { type BackgroundWakeInput, type BackgroundWakeResult } from '../cc/backgroundWakeTurn'
-import { AGENT_WAKE_QUIET_MARKER, parseAgentWakeNoop, parseAgentWakeQuiet } from '../cc/agentWakeTool'
+import { AGENT_WAKE_QUIET_MARKER, beginAgentWakeTurn, endAgentWakeTurn, parseAgentWakeNoop, parseAgentWakeQuiet,
+  type AgentWakeDecision } from '../cc/agentWakeTool'
+import { refreshAgentWakePromptConfig } from '../cc/agentWakePrompt'
 import { buildDisplaySegments } from '../cc/displaySegments'
 import { loadRollingWindowAppend } from '../cc/windowPrompt'
 import { createTurnBroadcast, finishTurn, publishTurn, turnStream, type TurnBroadcast } from '../cc/turnBroadcast'
@@ -138,11 +140,15 @@ async function generate(job: Job, prepared: {
   let responseId: string | undefined
   let officialRequestId: string | undefined
   let outcome: GptDone['outcome'] = 'failed'
+  let completedAt: string | undefined
   let startedModel = false
   let recallData: Record<string, unknown> = {}
   let context: Record<string, unknown> = {}
   let runtimeContext: string | undefined
   let toolRuntime: Awaited<ReturnType<typeof openGptTools>> | undefined
+  let wakeStateKey: string | undefined
+  let wakeOps: AgentWakeDecision[] = []
+  let sampleSilence = false
   const toolEvents = new Map<string, CcToolEvent>()
   const process: CcProcessEvent[] = []
   let outputBytes = 0
@@ -184,8 +190,19 @@ async function generate(job: Job, prepared: {
     }
     send(job, 'recall', recallData as GptEventMap['recall'])
     recallData.additional_context = recalledText
-    if (!job.wake) {
-      toolRuntime = await openGptTools(request.session_id, prepared.session.mcp_overrides, signal)
+    const schedule = (await getAgentWakeSchedule(request.session_id, GPT_ENGINE, { signal })).schedule
+    signal.throwIfAborted()
+    sampleSilence = schedule?.conversation_silence_enabled === true
+    if (schedule && (schedule.agent_wake_enabled || schedule.alarms?.length || schedule.followup_at)) {
+      await refreshAgentWakePromptConfig()
+      signal.throwIfAborted()
+      wakeStateKey = `gpt:${job.owner}`
+      beginAgentWakeTurn(wakeStateKey, job.wake ? 'background' : 'foreground',
+        schedule.agent_wake_min_minutes, schedule.agent_wake_enabled, schedule.followup_min_minutes, schedule.alarms, schedule.followup_at)
+    }
+    if (!job.wake || wakeStateKey) {
+      toolRuntime = await openGptTools(request.session_id, prepared.session.mcp_overrides, signal,
+        { background: Boolean(job.wake), wakeStateKey })
       signal.throwIfAborted()
       for (const warning of toolRuntime.warnings) {
         const tool = { id: randomUUID(), name: `MCP · ${warning.server}`, status: 'error' as const, error: warning.error }
@@ -223,6 +240,7 @@ async function generate(job: Job, prepared: {
       if (!next.ok) throw new GptTransportError(next.code || 'audit_persistence_failed', '工具结果已取得，但 GPT 无法继续本轮')
     }
     outcome = 'completed'
+    completedAt = new Date().toISOString()
     send(job, 'usage', { usage })
   } catch (error) {
     job.generationError = generationFailure(job, error, Boolean(prepared.image))
@@ -233,6 +251,7 @@ async function generate(job: Job, prepared: {
       if (tool.status === 'running') showTool({ ...tool, status: 'denied', error: '本轮中断，工具未执行。' })
     }
     detachSend(request.session_id, forwardPermission)
+    if (wakeStateKey) wakeOps = endAgentWakeTurn(wakeStateKey)
     await toolRuntime?.close().catch(() => {})
   }
   if (job.wake && job.abort.signal.aborted) return
@@ -251,12 +270,21 @@ async function generate(job: Job, prepared: {
       agentWakeUpdate: {
         model_activity_at: new Date().toISOString(),
         wake_cause: job.wake.cause,
+        wake_ops: wakeOps,
         agent_wake: {
           wake_id: request.request_id, cause: job.wake.cause, at: job.wake.at,
           status: noop?.status || '', ...(!noop ? { delivery: quiet ? 'quiet' : 'loud' } : {}),
         },
       },
       signal: job.abort.signal,
+    } : outcome === 'completed' ? {
+      laneId: GPT_ENGINE,
+      agentWakeUpdate: {
+        model_activity_at: completedAt,
+        arm_long_silence: Boolean(text.trim()),
+        sample_silence: sampleSilence,
+        wake_ops: wakeOps,
+      },
     } : {}),
     recalledBucketIds: recallData.recalled_ids as string[] || [], timeoutMs: 30_000,
     raw: { version: 1, engine: GPT_ENGINE, model: prepared.model, request_id: request.request_id,

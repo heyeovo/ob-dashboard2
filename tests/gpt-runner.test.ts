@@ -6,13 +6,13 @@ import { useGptChat } from '@/app/cc/useGptChat'
 import type { CcMessage } from '@/app/cc/types'
 
 const f = vi.hoisted(() => ({ session: vi.fn(), history: vi.fn(), persona: vi.fn(), lookup: vi.fn(),
-  patch: vi.fn(), persist: vi.fn(), begin: vi.fn(), recall: vi.fn(), rolling: vi.fn(), stream: vi.fn(), control: vi.fn(),
+  patch: vi.fn(), persist: vi.fn(), begin: vi.fn(), schedule: vi.fn(), recall: vi.fn(), rolling: vi.fn(), stream: vi.fn(), control: vi.fn(),
   attachments: vi.fn(), mcpConfig: vi.fn(), mcpRuntime: vi.fn() }))
 vi.mock('@/app/lib/ccMcp', () => ({ loadMcpConfig: f.mcpConfig }))
 vi.mock('@/app/lib/selfhost/mcp', () => ({ createSelfhostMcpRuntime: f.mcpRuntime }))
 vi.mock('@/app/lib/havenAttachments', () => ({ resolveAttachments: f.attachments }))
 vi.mock('@/app/lib/havenTurns', () => ({ getConversationSession: f.session, listAllTurns: f.history,
-  getTurnByRequestId: f.lookup, patchConversationSessionState: f.patch, recordTurnStrict: f.persist, beginAgentWakeRun: f.begin }))
+  getTurnByRequestId: f.lookup, patchConversationSessionState: f.patch, recordTurnStrict: f.persist, beginAgentWakeRun: f.begin, getAgentWakeSchedule: f.schedule }))
 vi.mock('@/app/lib/havenPersonas', () => ({ getPersona: f.persona, buildPersonaAppend: () => '人设' }))
 vi.mock('@/app/lib/havenRecall', () => ({ recallForPrompt: f.recall }))
 vi.mock('@/app/lib/cc/windowPrompt', () => ({ loadRollingWindowAppend: f.rolling,
@@ -21,6 +21,11 @@ vi.mock('@/app/lib/gptSubscription/transport', async importOriginal => {
   const actual = await importOriginal<typeof import('@/app/lib/gptSubscription/transport')>()
   return { ...actual, streamGpt: f.stream, controlGptRequest: f.control }
 })
+
+vi.mock('@/app/lib/cc/agentWakePrompt', async importOriginal => ({
+  ...await importOriginal<typeof import('@/app/lib/cc/agentWakePrompt')>(),
+  refreshAgentWakePromptConfig: vi.fn(),
+}))
 
 import { startGptTurn, getGptTurn, stopGptTurn, requestFingerprint, runGptBackgroundWake, stopGptBackgroundWake } from '@/app/lib/gptSubscription/runner'
 import { GET, POST, DELETE } from '@/app/api/cc-chat-gpt/route'
@@ -47,6 +52,7 @@ beforeEach(() => {
   f.history.mockResolvedValue({ ok: true, turns: [] })
   f.persona.mockResolvedValue({ ok: true, persona: { id: 'ombre' } })
   f.lookup.mockResolvedValue({ ok: true, found: false })
+  f.schedule.mockResolvedValue({ ok: true, schedule: null })
   f.control.mockResolvedValue({ ok: true })
   f.mcpRuntime.mockResolvedValue({ tools: [], warnings: [], close: vi.fn().mockResolvedValue(undefined) })
   f.patch.mockImplementation(async (input: { sessionId: string }) => ({ ok: true, session: { ...session, session_id: input.sessionId } }))
@@ -527,4 +533,53 @@ describe('GPT background wake', () => {
     await expect(pending).resolves.toMatchObject({ status: 'superseded', reason: 'cancelled' })
     expect(f.persist).not.toHaveBeenCalled()
   })
+})
+
+
+describe('GPT wake parity', () => {
+  it('saves a foreground alarm and short silence timer with the user turn', async () => {
+    const body = request()
+    f.schedule.mockResolvedValue({ ok: true, schedule: {
+      agent_wake_enabled: true, conversation_silence_enabled: true, agent_wake_min_minutes: 10,
+    } })
+    f.stream.mockImplementationOnce(async input => {
+      const group = input.tools.find((item: { description: string }) => item.description.includes('ombre_agent_wake'))
+      return { usage: null, continuation: [{
+        type: 'function_call', namespace: group.name, name: group.tools[0].name,
+        call_id: 'wake-plan', arguments: JSON.stringify({ action: 'schedule', after_minutes: 12, reason: 'fixture' }),
+      }] }
+    })
+    const response = await startGptTurn(body, new AbortController().signal)
+    expect(await response.text()).toContain('event: done')
+    expect(f.persist).toHaveBeenCalledWith(expect.objectContaining({
+      laneId: 'gpt_subscription',
+      agentWakeUpdate: expect.objectContaining({ sample_silence: true, arm_long_silence: true, wake_ops: [
+        expect.objectContaining({ action: 'schedule', reason: 'fixture' }),
+      ] }),
+    }))
+  })
+
+  it.each(['agent_schedule', 'conversation_silence', 'agent_followup', 'agent_heartbeat'] as const)(
+    'executes a classic %s and exposes only the existing wake tool in the background', async cause => {
+      const input = { ...backgroundRequest(), cause }
+      f.schedule.mockResolvedValue({ ok: true, schedule: { agent_wake_enabled: true } })
+      f.stream.mockImplementationOnce(async request => {
+        expect(request.tools).toHaveLength(1)
+        const group = request.tools[0]
+        expect(group.description).toContain('ombre_agent_wake')
+        return { usage: null, continuation: [{
+          type: 'function_call', namespace: group.name, name: group.tools[0].name,
+          call_id: 'wake-next', arguments: JSON.stringify({ action: 'followup', after_minutes: 5 }),
+        }] }
+      })
+      await expect(runGptBackgroundWake(input, '<agent_wake/>')).resolves.toMatchObject({ status: 'completed' })
+      expect(f.mcpRuntime).not.toHaveBeenCalled()
+      expect(f.persist).toHaveBeenCalledWith(expect.objectContaining({
+        turnKind: 'agent_wake',
+        agentWakeUpdate: expect.objectContaining({ wake_cause: cause, wake_ops: [
+          expect.objectContaining({ action: 'followup' }),
+        ] }),
+      }))
+    },
+  )
 })

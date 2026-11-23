@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
-import type { AgentWakeSchedule, BarkNotificationConfig, BarkNotificationRecent } from '@/app/lib/havenTurns'
+import type { AgentWakeSchedule, HeartbeatPolicy, BarkNotificationConfig, BarkNotificationRecent } from '@/app/lib/havenTurns'
 
 type Payload = { ok?: boolean; schedule?: AgentWakeSchedule; error?: string }
 type NotificationPayload = {
@@ -130,35 +130,18 @@ export default function CcAgentWakeSettings({ sessionId, laneId, busy, isGpt = f
       </div>}
 
       <div className="rounded-[var(--radius-md)] border border-[var(--color-border-light)] px-3">
-        {isGpt ? <>
-          <label className={ROW}>
-            <span>长沉默唤醒</span>
-            <input type="checkbox" checked={schedule.long_silence_enabled} disabled={busy}
-              onChange={event => void save({ long_silence_enabled: event.target.checked })} />
-          </label>
-          <WakeHours label="第一次唤醒（小时）" hours={schedule.long_silence_first_hours ?? 2}
-            disabled={busy} onSave={hours => void save({ long_silence_first_hours: hours })} />
-          <WakeHours label="第二次唤醒（小时）" hours={schedule.long_silence_second_hours ?? 6}
-            disabled={busy} onSave={hours => void save({ long_silence_second_hours: hours })} />
-          <label className={`${ROW} border-t border-[var(--color-border-light)]`}>
-            <span>随机唤醒（每天两次）</span>
-            <input type="checkbox" checked={schedule.random_wake_enabled} disabled={busy}
-              onChange={event => void save({ random_wake_enabled: event.target.checked })} />
-          </label>
-        </> : <>
         <label className={ROW}>
-          <span>允许 Claude 主动唤醒</span>
+          <span>允许 {isGpt ? 'GPT' : 'Claude'} 主动唤醒</span>
           <input type="checkbox" checked={schedule.agent_wake_enabled} disabled={saving || busy} onChange={event => void save({ agent_wake_enabled: event.target.checked })} />
         </label>
-        <label className={`${ROW} border-t border-[var(--color-border-light)]`}>
+        {!isGpt && <label className={`${ROW} border-t border-[var(--color-border-light)]`}>
           <span>缓存保活</span>
           <input type="checkbox" checked={schedule.keepalive_enabled} disabled={saving || busy} onChange={event => void save({ keepalive_enabled: event.target.checked })} />
-        </label>
+        </label>}
         <label className={`${ROW} border-t border-[var(--color-border-light)]`}>
           <span>对话沉默检查</span>
           <input type="checkbox" checked={schedule.conversation_silence_enabled} disabled={saving || busy} onChange={event => void save({ conversation_silence_enabled: event.target.checked })} />
         </label>
-        </>}
         <label className={`${ROW} border-t border-[var(--color-border-light)]`}>
           <span>主动消息推送到 Bark</span>
           <input type="checkbox" checked={schedule.bark_notification_enabled} disabled={(!isGpt && saving) || busy || !notificationReady} onChange={event => void save({ bark_notification_enabled: event.target.checked })} />
@@ -176,16 +159,17 @@ export default function CcAgentWakeSettings({ sessionId, laneId, busy, isGpt = f
         </div>}
       </div>
 
-      {!isGpt && <>
       <div className="rounded-[var(--radius-md)] border border-[var(--color-border-light)] px-3">
+        {!isGpt && <>
         <div className={ROW}><span>Cache 状态</span><span>{schedule.cache_state}</span></div>
         <div className={`${ROW} border-t border-[var(--color-border-light)]`}><span>最近 cache refresh</span><span>{fmt(schedule.last_cache_refresh_at)}</span></div>
         <div className={`${ROW} border-t border-[var(--color-border-light)]`}><span>下一次固定保活</span><span>{schedule.keepalive_enabled ? fmt(schedule.cache_keepalive_deadline) : '未开启'}</span></div>
+        </>}
         <div className={`${ROW} border-t border-[var(--color-border-light)]`}><span>本轮沉默检查</span><span>{fmt(schedule.conversation_silence_check_at)}</span></div>
       </div>
 
       <div className="rounded-[var(--radius-md)] border border-[var(--color-border-light)] p-3">
-        <div className="font-medium text-[var(--color-text-heading)]">Claude 安排的下一次 wake</div>
+        <div className="font-medium text-[var(--color-text-heading)]">{isGpt ? 'GPT' : 'Claude'} 安排的下一次 wake</div>
         <div className="mt-1 text-[var(--color-text-tertiary)]">
           {schedule.next_agent_wake_at ? `${fmt(schedule.next_agent_wake_at)}${schedule.wake_reason ? ` · ${schedule.wake_reason}` : ''}${(schedule.alarms?.length || 0) > 1 ? ` · 共 ${schedule.alarms!.length} 条` : ''}` : '没有安排'}
         </div>
@@ -235,7 +219,34 @@ export default function CcAgentWakeSettings({ sessionId, laneId, busy, isGpt = f
         </label>
       </div>
 
-      </>}
+      {isGpt && <div className="rounded-[var(--radius-md)] border border-[var(--color-border-light)] px-3">
+          <label className={ROW}>
+            <span>长沉默唤醒</span>
+            <input type="checkbox" checked={schedule.long_silence_enabled} disabled={busy}
+              onChange={event => void save({ long_silence_enabled: event.target.checked })} />
+          </label>
+          <WakeHours label="第一次唤醒（小时）" hours={schedule.long_silence_first_hours ?? 2}
+            disabled={busy} onSave={hours => void save({ long_silence_first_hours: hours })} />
+          <WakeHours label="第二次唤醒（小时）" hours={schedule.long_silence_second_hours ?? 6}
+            disabled={busy} onSave={hours => void save({ long_silence_second_hours: hours })} />
+          <label className={`${ROW} border-t border-[var(--color-border-light)]`}>
+            <span>随机唤醒（每天两次）</span>
+            <input type="checkbox" checked={schedule.random_wake_enabled} disabled={busy}
+              onChange={event => void save({ random_wake_enabled: event.target.checked })} />
+          </label>
+      </div>}
+      {isGpt && <div className="rounded-[var(--radius-md)] border border-[var(--color-border-light)] px-3">
+        <label className={ROW}>
+          <span>低频心跳</span>
+          <input type="checkbox" checked={schedule.heartbeat_enabled ?? false} disabled={saving || busy}
+            onChange={event => void save({ heartbeat_enabled: event.target.checked })} />
+        </label>
+        {schedule.heartbeat_enabled && schedule.heartbeat_at ? (
+          <div className="pb-2 text-[var(--color-text-tertiary)]">下次心跳 · {fmt(schedule.heartbeat_at)}</div>
+        ) : null}
+        <HeartbeatSettings key={JSON.stringify(schedule.heartbeat_policy)} policy={schedule.heartbeat_policy}
+          disabled={saving || busy} onSave={policy => void save({ heartbeat_policy: policy })} />
+      </div>}
       {schedule.last_error || error ? <div className="text-[var(--color-danger)]">{error || schedule.last_error}</div> : null}
       <button
         type="button"
@@ -281,4 +292,46 @@ function WakeHours({ label, hours, disabled, onSave }: {
       }}
       onBlur={() => { if (timer.current) commit(draft) }} />
   </label>
+}
+
+
+function HeartbeatSettings({ policy, disabled, onSave }: {
+  policy?: HeartbeatPolicy
+  disabled: boolean
+  onSave: (policy: HeartbeatPolicy) => void
+}) {
+  if (!policy) return null
+  const numberFields = [
+    ['min_minutes', '平时间隔下限（分钟）'],
+    ['max_minutes', '平时间隔上限（分钟）'],
+    ['sleep_min_minutes', '睡眠间隔下限（分钟）'],
+    ['sleep_max_minutes', '睡眠间隔上限（分钟）'],
+    ['daily_limit', '每天最多唤醒次数'],
+    ['avoid_minutes', '前后避让时长（分钟）'],
+  ] as const
+  const timeFields = [
+    ['sleep_start', '睡眠开始（北京时间）'],
+    ['sleep_end', '睡眠结束（北京时间）'],
+  ] as const
+  const inputClass = 'rounded border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-2 text-body'
+
+  return <form className="border-t border-[var(--color-border-light)] pb-3" onSubmit={event => {
+    event.preventDefault()
+    const form = new FormData(event.currentTarget)
+    const next = { ...policy }
+    for (const [name] of numberFields) next[name] = Number(form.get(name))
+    for (const [name] of timeFields) next[name] = String(form.get(name))
+    onSave(next)
+  }}>
+    <fieldset disabled={disabled}>
+      {timeFields.map(([name, label]) => <label className={ROW} key={name}>
+        {label}<input className={inputClass} type="time" name={name} defaultValue={policy[name]} required />
+      </label>)}
+      {numberFields.map(([name, label]) => <label className={ROW} key={name}>
+        {label}<input className={`${inputClass} w-24 text-right`} type="number" name={name}
+          min={name === 'avoid_minutes' ? 0 : 1} max={1440} defaultValue={policy[name]} required />
+      </label>)}
+      <button className={BUTTON} type="submit">保存心跳设置</button>
+    </fieldset>
+  </form>
 }

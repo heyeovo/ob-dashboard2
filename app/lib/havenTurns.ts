@@ -206,6 +206,17 @@ export type StrictRecordTurnInput = RecordTurnInput & {
   agentWakeUpdate?: Record<string, unknown>
 }
 
+export type HeartbeatPolicy = {
+  min_minutes: number
+  max_minutes: number
+  sleep_start: string
+  sleep_end: string
+  sleep_min_minutes: number
+  sleep_max_minutes: number
+  daily_limit: number
+  avoid_minutes: number
+}
+
 export type AgentWakeSchedule = {
   profile_id: string
   session_id: string
@@ -218,6 +229,9 @@ export type AgentWakeSchedule = {
   long_silence_first_hours: number
   long_silence_second_hours: number
   random_wake_enabled: boolean
+  heartbeat_enabled: boolean
+  heartbeat_policy: HeartbeatPolicy
+  heartbeat_at: string
   bark_notification_enabled: boolean
   last_user_activity_at: string
   last_model_activity_at: string

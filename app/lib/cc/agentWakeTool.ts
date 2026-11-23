@@ -199,6 +199,31 @@ export function parseAgentWakeNoop(text: string): { status: string } | null {
   return { status }
 }
 
+export function executeAgentWakeTool(sessionId: string, input: unknown) {
+  try {
+    const args = z.object(AGENT_WAKE_TOOL_INPUT).parse(input)
+    const decision = recordAgentWakeDecision(sessionId, args)
+    let text: string
+    if (decision.action === 'list') {
+      text = '当前闹钟：'
+    } else if (decision.action === 'cancel') {
+      text = decision.alarm_id ? `已记录：取消 ${decision.alarm_id}。` : '已记录：取消全部闹钟和 followup。'
+    } else if (decision.action === 'followup') {
+      text = `已记录 followup：${decision.at}（她回复后自动取消）${decision.reason ? `（${decision.reason}）` : ''}`
+    } else {
+      text = `已记录下一次 wake：${decision.at}${decision.reason ? `（${decision.reason}）` : ''}`
+    }
+    return {
+      content: [{ type: 'text' as const, text: `${text}\n${agentWakeTurnSummary(sessionId)}` }],
+    }
+  } catch (error) {
+    return {
+      content: [{ type: 'text' as const, text: `${error instanceof Error ? error.message : 'wake 参数无效'}\n${agentWakeTurnSummary(sessionId)}` }],
+      isError: true,
+    }
+  }
+}
+
 export function createAgentWakeMcpServer(sessionId: string): McpSdkServerConfigWithInstance {
   return createSdkMcpServer({
     name: AGENT_WAKE_SERVER_NAME,
@@ -209,29 +234,7 @@ export function createAgentWakeMcpServer(sessionId: string): McpSdkServerConfigW
         AGENT_WAKE_TOOL_NAME,
         getAgentWakeToolDescription(),
         AGENT_WAKE_TOOL_INPUT,
-        async args => {
-          try {
-            const decision = recordAgentWakeDecision(sessionId, args)
-            let text: string
-            if (decision.action === 'list') {
-              text = '当前闹钟：'
-            } else if (decision.action === 'cancel') {
-              text = decision.alarm_id ? `已记录：取消 ${decision.alarm_id}。` : '已记录：取消全部闹钟和 followup。'
-            } else if (decision.action === 'followup') {
-              text = `已记录 followup：${decision.at}（她回复后自动取消）${decision.reason ? `（${decision.reason}）` : ''}`
-            } else {
-              text = `已记录下一次 wake：${decision.at}${decision.reason ? `（${decision.reason}）` : ''}`
-            }
-            return {
-              content: [{ type: 'text', text: `${text}\n${agentWakeTurnSummary(sessionId)}` }],
-            }
-          } catch (error) {
-            return {
-              content: [{ type: 'text', text: `${error instanceof Error ? error.message : 'wake 参数无效'}\n${agentWakeTurnSummary(sessionId)}` }],
-              isError: true,
-            }
-          }
-        },
+        async args => executeAgentWakeTool(sessionId, args),
         { alwaysLoad: true },
       ),
     ],
