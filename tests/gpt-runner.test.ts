@@ -3,6 +3,7 @@ import { NextRequest } from 'next/server'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { useGptChat } from '@/app/cc/useGptChat'
+import { turnsToMessages } from '@/app/cc/ccHistory'
 import type { CcMessage } from '@/app/cc/types'
 
 const f = vi.hoisted(() => ({ session: vi.fn(), history: vi.fn(), persona: vi.fn(), lookup: vi.fn(),
@@ -99,16 +100,16 @@ describe('GPT runner', () => {
     expect(f.persist).not.toHaveBeenCalled()
   })
 
-  function mockTools(permission: 'allow' | 'ask' = 'allow') {
+  function mockTools(permission: 'allow' | 'ask' = 'allow', saveResults = true) {
     const servers = ['alpha', 'beta'].map(name => ({
       name, label: name, enabled: true, transport: 'http', url: `https://${name}.example.test/mcp`,
-      permission, saveResults: true,
+      permission, saveResults,
     }))
     const execute = vi.fn().mockResolvedValue({ text: 'fixture-37', isError: false })
     f.mcpConfig.mockResolvedValue({ version: 1, servers })
     f.mcpRuntime.mockResolvedValue({
       tools: servers.map(server => ({ name: `mcp__${server.name}__write`, remoteName: 'write',
-        serverName: server.name, description: 'Write fixture', input_schema: { type: 'object' }, saveResults: true })),
+        serverName: server.name, description: 'Write fixture', input_schema: { type: 'object' }, saveResults })),
       warnings: [], configuredServer: (name: string) => servers.find(server => server.name === name),
       callTool: execute, close: vi.fn().mockResolvedValue(undefined),
     })
@@ -145,6 +146,36 @@ describe('GPT runner', () => {
     expect((await POST(http(body))).ok).toBe(true)
     expect(execute).toHaveBeenCalledExactlyOnceWith({ name: 'mcp__beta__write', input: { value: 37 } }, expect.any(AbortSignal))
     expect(f.stream).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([false, true])('restores tool results on reload and in the next request (long reply: %s)', async longReply => {
+    const { execute } = mockTools('allow', false)
+    if (longReply) f.stream.mockImplementationOnce(async (_input, _signal, delta) => {
+      delta('a'.repeat(205_000))
+      return { usage: null }
+    })
+    const body = request()
+    expect((await (await POST(http(body))).text()).includes('"outcome":"completed"')).toBe(true)
+    const draft = f.persist.mock.calls[0][0]
+    const saved = {
+      id: 7, round_id: 1, request_id: body.request_id, persona_id: body.persona_id,
+      session_id: body.session_id, model: body.model, source: 'gpt_subscription', client: draft.client,
+      user_text: body.text, assistant_text: draft.assistantText, created_at: '2026-11-24T00:00:00Z',
+      raw_json: draft.raw,
+    }
+    expect(saved.raw_json.length).toBeLessThanOrEqual(200_000)
+    const tool = { id: 'call_test', name: 'mcp__beta__write', input: { value: 37 }, status: 'completed', result: 'fixture-37' }
+    expect(turnsToMessages([saved]).at(-1)?.process?.[0]).toMatchObject({ type: 'tool', tool })
+
+    f.history.mockResolvedValue({ ok: true, turns: [saved] })
+    expect(await (await POST(http({ ...body, request_id: `${body.request_id}-next`,
+      expected_last_round_id: 1, text: '刚才工具返回了什么？' }))).text()).toContain('event: done')
+    const nextInput = f.stream.mock.calls.at(-1)?.[0] as GptModelInput
+    expect(nextInput.input).toContainEqual({ role: 'assistant', content: expect.stringContaining(JSON.stringify([tool])) })
+
+    f.lookup.mockResolvedValueOnce({ ok: true, found: true, turn: saved })
+    expect(await (await POST(http(body))).text()).toContain('"result":"fixture-37"')
+    expect(execute).toHaveBeenCalledTimes(1)
   })
 
   it('keeps the current image when continuing an MCP tool request', async () => {

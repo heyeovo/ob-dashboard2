@@ -19,10 +19,18 @@ const ARGUMENT_BYTES = 4096
 const id = (prefix: string, name: string) => `${prefix}_${createHash('sha256').update(name).digest('hex').slice(0, 32)}`
 
 function resultText(text: string) {
-  const bytes = Buffer.from(text)
-  if (bytes.length <= RESULT_BYTES) return text
+  const fits = (value: string) => Buffer.byteLength(JSON.stringify(value)) <= RESULT_BYTES
+  if (fits(text)) return text
   const suffix = '\n（结果已截断）'
-  return bytes.subarray(0, RESULT_BYTES - Buffer.byteLength(suffix) - 3).toString('utf8') + suffix
+  const chars = Array.from(text.slice(0, RESULT_BYTES))
+  let low = 0
+  let high = chars.length
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2)
+    if (fits(chars.slice(0, middle).join('') + suffix)) low = middle
+    else high = middle - 1
+  }
+  return chars.slice(0, low).join('') + suffix
 }
 
 async function livePermission(runtime: SelfhostMcpRuntime, sessionId: string, tool: SelfhostMcpTool, signal: AbortSignal) {
@@ -88,7 +96,7 @@ export async function openGptTools(sessionId: string, overrides: Record<string, 
     namespaces: [...groups.values()],
     warnings: runtime?.warnings || [],
     close: async () => runtime?.close(),
-    async execute(items: GptToolItem[], emit: (tool: CcToolEvent, saveResult?: boolean) => void): Promise<GptToolItem[]> {
+    async execute(items: GptToolItem[], emit: (tool: CcToolEvent) => void): Promise<GptToolItem[]> {
       const pending = items.filter(item => item.type === 'function_call')
       const batch = new Set<string>()
       for (const call of pending) {
@@ -110,10 +118,12 @@ export async function openGptTools(sessionId: string, overrides: Record<string, 
         const validNamespace = tool && (call.namespace === undefined || call.namespace === id('server', tool.serverName))
         const args = typeof call.arguments === 'string' ? call.arguments : ''
         let input: Record<string, unknown> | undefined
-        if (args && Buffer.byteLength(args) <= ARGUMENT_BYTES) {
+        const overCallLimit = calls.size > MAX_CALLS
+        if (!overCallLimit && args && Buffer.byteLength(args) <= ARGUMENT_BYTES) {
           try {
             const parsed: unknown = JSON.parse(args)
-            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) input = parsed as Record<string, unknown>
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+              && Buffer.byteLength(JSON.stringify(parsed)) <= ARGUMENT_BYTES) input = parsed as Record<string, unknown>
           } catch { /* Report malformed arguments through the existing tool card. */ }
         }
         const event: CcToolEvent = {
@@ -123,7 +133,7 @@ export async function openGptTools(sessionId: string, overrides: Record<string, 
         let result: string | undefined
         let error: string | undefined
         let status: CcToolEvent['status'] = 'denied'
-        if (calls.size > MAX_CALLS) error = '本轮工具调用已达上限，未执行。'
+        if (overCallLimit) error = '本轮工具调用已达上限，未执行。'
         else if (!tool || !validNamespace) error = '此 MCP 工具未启用或不属于当前服务，未执行。'
         else if (!input) error = 'MCP 工具参数无效或过大，未执行。'
         else if (options?.wakeStateKey && tool.name === AGENT_WAKE_SDK_TOOL_NAME) {
@@ -159,7 +169,7 @@ export async function openGptTools(sessionId: string, overrides: Record<string, 
         }
         const output = resultText(error || result || '工具完成。')
         emit({ ...event, status, durationMs: Date.now() - event.startedAt!,
-          ...(error ? { error: output } : { result: output }) }, tool?.saveResults)
+          ...(error ? { error: output } : { result: output }) })
         outputs.push({ type: 'function_call_output', call_id: callId, output })
       }
       return outputs

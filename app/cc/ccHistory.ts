@@ -23,7 +23,7 @@ import type { CcMode } from '@/app/lib/ccModes'
 import { normalizeWebSettings, type CcWebSettings } from './webSettings'
 import { normalizeProviderUsage, normalizeTurnContext } from './engineRouting'
 import { buildDisplaySegments, normalizeDisplaySegments, type DisplaySegment } from '@/app/lib/cc/displaySegments'
-import { estimateTextTokens } from '@/app/lib/recallDisplay'
+import { estimateTextTokens, splitRecallModules } from '@/app/lib/recallDisplay'
 
 const NEW_SESSION_PREFIX = 'ob2-'
 
@@ -96,7 +96,7 @@ export type HavenTurnRow = {
   }>
 }
 
-function normalizeRecall(value: unknown): CcRecallInfo | null {
+function normalizeRecall(value: unknown, rebuildModules = false): CcRecallInfo | null {
   if (!value || typeof value !== 'object') return null
   const raw = value as Record<string, unknown>
   const additionalContext = typeof raw.additional_context === 'string' ? raw.additional_context.trim() : ''
@@ -112,7 +112,9 @@ function normalizeRecall(value: unknown): CcRecallInfo | null {
           text: String(detail.text || ''),
         }]
       })
-    : additionalContext
+    : rebuildModules
+      ? splitRecallModules(additionalContext, Number(raw.card_count || 0))
+      : additionalContext
       ? [{
           key: 'memory_card',
           card_count: Number(raw.card_count || 0),
@@ -270,17 +272,6 @@ export function parseTurnRaw(rawJson: string | undefined): {
     // Haven 侧超长会存成带 _truncated 的存根，解不出来就当没有
     return empty
   }
-  if (raw.engine === 'gpt_subscription') {
-    const outcome = raw.outcome === 'completed' ? 'completed' : raw.outcome === 'cancelled' ? 'cancelled' : 'failed'
-    const error = raw.generation_error && typeof raw.generation_error === 'object'
-      ? raw.generation_error as Record<string, unknown> : null
-    return { ...empty, engine: 'gpt_subscription', model: typeof raw.model === 'string' ? raw.model : '',
-      gptUsage: normalizeGptUsage(raw.usage), gptOutcome: outcome, interrupted: outcome !== 'completed',
-      gptContext: normalizeGptContext(raw.context), gptElapsedMs: normalizeGptElapsed(raw.elapsed_ms),
-      gptFailureNote: error && typeof error.message === 'string'
-        ? gptErrorNote({ message: error.message, action: typeof error.action === 'string' ? error.action : undefined }) : undefined,
-      recall: normalizeRecall(raw.recall) }
-  }
   const parseTool = (t: Record<string, unknown>, fallbackId: string): CcToolEvent => ({
     name: String(t.name || '工具'),
     id: String(t.id || fallbackId),
@@ -298,12 +289,13 @@ export function parseTurnRaw(rawJson: string | undefined): {
     result: typeof t.result === 'string' ? t.result : undefined,
   })
   const rawTools = Array.isArray(raw.tools) ? (raw.tools as Record<string, unknown>[]) : []
-  const tools = rawTools.map((tool, index) => parseTool(tool, `t${index}`))
+  const tools = rawTools.flatMap((tool, index) => tool && typeof tool === 'object' ? [parseTool(tool, `t${index}`)] : [])
   const toolsById = new Map(tools.map(tool => [tool.id, tool]))
   const rawProcess = Array.isArray(raw.process)
     ? (raw.process as Record<string, unknown>[])
     : []
   const process = rawProcess.flatMap((item, index): CcProcessEvent[] => {
+    if (!item || typeof item !== 'object') return []
     if (item.type === 'thinking' && typeof item.text === 'string') {
       return [{
         type: 'thinking',
@@ -343,6 +335,18 @@ export function parseTurnRaw(rawJson: string | undefined): {
     return []
   })
   const displaySegments = normalizeDisplaySegments(raw.display_segments)
+  if (raw.engine === 'gpt_subscription') {
+    const outcome = raw.outcome === 'completed' ? 'completed' : raw.outcome === 'cancelled' ? 'cancelled' : 'failed'
+    const error = raw.generation_error && typeof raw.generation_error === 'object'
+      ? raw.generation_error as Record<string, unknown> : null
+    return { ...empty, engine: 'gpt_subscription', model: typeof raw.model === 'string' ? raw.model : '',
+      tools, process, displaySegments: displaySegments?.segments || null,
+      gptUsage: normalizeGptUsage(raw.usage), gptOutcome: outcome, interrupted: outcome !== 'completed',
+      gptContext: normalizeGptContext(raw.context), gptElapsedMs: normalizeGptElapsed(raw.elapsed_ms),
+      gptFailureNote: error && typeof error.message === 'string'
+        ? gptErrorNote({ message: error.message, action: typeof error.action === 'string' ? error.action : undefined }) : undefined,
+      recall: normalizeRecall(raw.recall, true) }
+  }
   const rawWake = raw.agent_wake && typeof raw.agent_wake === 'object'
     ? raw.agent_wake as Record<string, unknown>
     : null
@@ -547,7 +551,8 @@ export function turnsToMessages(turns: HavenTurnRow[]): CcMessage[] {
         fromHistory: true,
       })
     }
-    if (extra.process.some(event => event.type === 'room') || t.assistant_text?.trim() || extra.interruptedReason === 'pro_limit' || ((t.source === 'cc' || t.source === 'gpt_subscription') && (extra.interrupted || t.request_id))) {
+    if (extra.process.some(event => event.type === 'room') || (extra.engine === 'gpt_subscription' && extra.tools.length)
+      || t.assistant_text?.trim() || extra.interruptedReason === 'pro_limit' || ((t.source === 'cc' || t.source === 'gpt_subscription') && (extra.interrupted || t.request_id))) {
       out.push({
         id: t.assistant_message_id || `h${t.id}a`,
         role: 'assistant',

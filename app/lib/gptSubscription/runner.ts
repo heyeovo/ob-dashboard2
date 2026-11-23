@@ -24,6 +24,7 @@ import { controlGptRequest, GptTransportError, streamGpt, type GptModelInput } f
 import { GPT_ENGINE, gptError, type GptDone, type GptError, type GptEventMap, type GptRequest, type GptUsage } from './contract'
 
 export const GPT_TURN_TIMEOUT_MS = 9 * 60_000
+const HAVEN_RAW_CHAR_LIMIT = 200_000
 type Job = {
   request: GptRequest; fingerprint: string; turn: TurnBroadcast; owner: string
   abort: AbortController; finishWork: () => void; draft?: StrictRecordTurnInput
@@ -56,12 +57,22 @@ function replay(job: Job, turn: HavenTurn) {
   const stored = raw(turn)
   send(job, 'start', { session_id: job.request.session_id, request_id: job.request.request_id, at: job.turn.startedAt, idempotent_replay: true })
   send(job, 'init', { engine: GPT_ENGINE, model: turn.model, session_id: turn.session_id, request_id: job.request.request_id })
-  if (stored.recall && typeof stored.recall === 'object') send(job, 'recall', stored.recall as GptEventMap['recall'])
+  if (stored.recall && typeof stored.recall === 'object') {
+    const recall = stored.recall as GptEventMap['recall'] & { additional_context?: string }
+    const modules = recall.modules ?? splitRecallModules(recall.additional_context || '', recall.card_count)
+    send(job, 'recall', { ...recall, modules })
+  }
+  const tools = new Map((Array.isArray(stored.tools) ? stored.tools as CcToolEvent[] : []).map(tool => [tool.id, tool]))
   if (Array.isArray(stored.process) && stored.process.length) {
+    let replayedText = false
     for (const event of stored.process as CcProcessEvent[]) {
-      if (event.type === 'text') send(job, 'delta', { id: event.id, text: event.text })
-      if (event.type === 'tool') send(job, 'tool', event.tool)
+      if (event.type === 'text') {
+        send(job, 'delta', { id: event.id, text: event.text })
+        replayedText = true
+      }
+      if (event.type === 'tool') send(job, 'tool', tools.get(event.tool.id) || event.tool)
     }
+    if (!replayedText && turn.assistant_text) send(job, 'delta', { id: 'text-0', text: turn.assistant_text })
   } else if (turn.assistant_text) send(job, 'delta', { id: 'text-0', text: turn.assistant_text })
   const outcome = stored.outcome === 'completed' ? 'completed' : stored.outcome === 'cancelled' ? 'cancelled' : 'failed'
   if (stored.generation_error) send(job, 'error', { ...stored.generation_error as GptError, partial_saved: true })
@@ -85,7 +96,8 @@ async function persist(job: Job) {
     actual_last_round_id: typeof result.details.actual_last_round_id === 'number' ? result.details.actual_last_round_id : undefined })
     return
   }
-  const saved = job.draft!.raw as Record<string, unknown>
+  const payload = job.draft!.raw
+  const saved = (typeof payload === 'string' ? JSON.parse(payload) : payload) as Record<string, unknown>
   const outcome = saved.outcome as GptDone['outcome']
   if (job.generationError) send(job, 'error', { ...job.generationError, partial_saved: true })
   const done: GptDone = { request_id: request.request_id, turn_id: result.turnId, round_id: result.roundId,
@@ -156,8 +168,8 @@ async function generate(job: Job, prepared: {
     if (event === 'permission') send(job, event, value as GptEventMap['permission'])
     if (event === 'permission_resolved') send(job, event, value as GptEventMap['permission_resolved'])
   }
-  const showTool = (tool: CcToolEvent, saveResult = false) => {
-    toolEvents.set(tool.id, saveResult ? tool : { ...tool, result: undefined })
+  const showTool = (tool: CcToolEvent) => {
+    toolEvents.set(tool.id, tool)
     if (tool.status === 'running') {
       process.push({ type: 'tool', id: `process-${tool.id}`, tool })
       send(job, 'tool', tool)
@@ -259,6 +271,31 @@ async function generate(job: Job, prepared: {
   const quiet = job.wake && !noop ? parseAgentWakeQuiet(text) : null
   const hasQuietMarker = Boolean(job.wake && text.trimStart().startsWith(AGENT_WAKE_QUIET_MARKER))
   const visibleText = noop ? '' : hasQuietMarker ? quiet?.text || '' : text
+  const savedTools = [...toolEvents.values()]
+  const savedProcess = (job.wake ? process.filter(event => event.type === 'tool') : process).map(event => event.type === 'tool'
+    ? { ...event, tool: { id: event.tool.id } } : event)
+  const rawRecord = { version: 1, engine: GPT_ENGINE, model: prepared.model, request_id: request.request_id,
+    gpt_request_fingerprint: job.fingerprint, rolling_context_revision: prepared.session.context_revision,
+    gpt_runtime_context: runtimeContext,
+    outcome, stop_reason: outcome, usage, response_id: responseId, official_request_id: officialRequestId,
+    display_segments: job.wake ? buildDisplaySegments(visibleText) : undefined,
+    recall: recallData, context, generation_error: job.generationError,
+    ...(savedTools.length ? { tools: savedTools, process: savedProcess } : {}) }
+  let rawPayload: typeof rawRecord | string = rawRecord
+  if (savedTools.length) {
+    // Haven accepts pre-serialized JSON and replaces raw records beyond its character limit with a stub.
+    rawPayload = JSON.stringify(rawRecord)
+    if (rawPayload.length > HAVEN_RAW_CHAR_LIMIT) {
+      // Drop duplicated display data first. The complete reply is stored separately as assistant_text.
+      const compact = { ...rawRecord, display_segments: undefined,
+        process: savedProcess.filter(event => event.type === 'tool'), recall: { ...recallData, modules: undefined } }
+      rawPayload = JSON.stringify(compact)
+      if (rawPayload.length > HAVEN_RAW_CHAR_LIMIT) {
+        // Preserve tool results if the serialized recall text would still overflow the record.
+        rawPayload = JSON.stringify({ ...compact, recall: { ...compact.recall, additional_context: undefined } })
+      }
+    }
+  }
   job.draft = {
     sessionId: request.session_id, requestId: request.request_id, personaId: request.persona_id,
     expectedLastRoundId: request.expected_last_round_id, userText: job.wake ? '' : request.text, assistantText: visibleText,
@@ -287,14 +324,7 @@ async function generate(job: Job, prepared: {
       },
     } : {}),
     recalledBucketIds: recallData.recalled_ids as string[] || [], timeoutMs: 30_000,
-    raw: { version: 1, engine: GPT_ENGINE, model: prepared.model, request_id: request.request_id,
-      gpt_request_fingerprint: job.fingerprint, rolling_context_revision: prepared.session.context_revision,
-      gpt_runtime_context: runtimeContext,
-      outcome, stop_reason: outcome, usage, response_id: responseId, official_request_id: officialRequestId,
-      ...(job.wake ? { display_segments: buildDisplaySegments(visibleText) } : {}),
-      recall: recallData, context, generation_error: job.generationError,
-      ...(toolEvents.size ? { tools: [...toolEvents.values()], process: process.map(event => event.type === 'tool'
-        ? { ...event, tool: toolEvents.get(event.tool.id) || event.tool } : event) } : {}) },
+    raw: rawPayload,
   }
   await persist(job)
 }
