@@ -7,7 +7,9 @@ export function normalizeGptContext(value: unknown): GptDisplayContext | null {
     && Number(raw[key]) >= 0 ? Number(raw[key]) : null
   const context = { inputTokensEstimated: number('input_tokens_estimated'),
     applicationInputBudget: number('application_input_budget'), modelContextLimit: number('model_context_limit'),
-    includedHistoryRounds: number('included_history_rounds'), omittedHistoryRounds: number('omitted_history_rounds') }
+    includedHistoryRounds: number('included_history_rounds'), omittedHistoryRounds: number('omitted_history_rounds'),
+    ...(raw.input_tokens_actual !== undefined ? { inputTokensActual: number('input_tokens_actual'),
+      outputTokensActual: number('output_tokens_actual') } : {}) }
   return Object.values(context).some(value => value !== null) ? context : null
 }
 

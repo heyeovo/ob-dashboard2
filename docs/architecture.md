@@ -246,7 +246,7 @@ GPT 使用独立的 `gptSubscription/runner.ts`，复用 Haven 的上下文读�
 
 固定窗口复用 composeWindowPersonaAppend 的 handoff/日回顾及 session 静态背景；滚动窗口复用 loadRollingWindowAppend 的 raw/review/omit 日期、revision 冻结钉选桶、所选日记及其他既有长期层，通过 includeRooms:false 关闭房间读取和注入（旧调用缺省仍开启）。当前召回使用已有排除集合和冻结钉选 ID，历史召回从 raw_json.recall.additional_context 重放。instructions 仅含人设/窗口背景和固定能力说明；当前召回作为独立 developer 消息放在全部历史之后、当前 user 消息之前，恢复历史时保留其原轮次位置。当前文字追加北京时间，历史正文、GPT 工具记录和附件的投影规则见 [reference「GPT 订阅聊天」](reference.md#gpt-订阅聊天)。人设、固定事实与模块开关沿用 Haven。
 
-应用以 UTF-8 bytes / 3 加 5% 余量估算输入，采用 120k 应用预算和 Gateway 的 2000 条文字消息/4 MiB 传输限制，按完整连续轮次从近到远选历史。它不声称 GPT 模型的真实 context window；超大的固定背景在模型调用前拒绝。只收到官方 completed 才记 completed；EOF、取消、额度或认证失败都保存为 cancelled/failed 和实际已收到的正文，usage 缺失为 null。
+应用以 UTF-8 bytes / 3 加 5% 余量估算输入（包含当前工具定义），完整保留所选历史并按原顺序追加，不再使用固定 120k 预算或自动裁剪早期轮次。容量仅取当前账号模型目录中有效的 contextWindow，未取得时保持未知；达到已知容量或 Gateway 的 2000 条消息/4 MiB 传输限制时明确提示换窗，不自动压缩或移动历史起点。容量包含输入与输出，界面在 80%/90% 提醒准备/及时换窗。工具步骤的累计 usage 只用于消耗统计；窗口占用单独记录最后一次模型调用的真实输入与输出，缓存 token 不扣除。只收到官方 completed 才记 completed；EOF、取消、额度或认证失败都保存为 cancelled/failed 和实际已收到的正文，usage 缺失为 null。
 
 生成任务与浏览器订阅分离。服务端从预检到最终 Haven 写入均登记 drain work；单轮 9 分钟上限，Haven admission lease 12 分钟，lease 到期只允许新 request_id 进入、从不重新执行原请求。停止仅中断生成，最终 strict commit 用独立超时。raw_json 保存引擎/模型、请求摘要、上下文 revision、召回、应用预算、官方 usage 与响应标识、outcome 和去密后的错误；正文和永久消息 ID 沿用现有历史，所以日回顾和日期正文读取不增加第二套数据源。
 

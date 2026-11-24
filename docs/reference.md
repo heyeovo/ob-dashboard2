@@ -153,7 +153,7 @@ Dashboard 只向模型提供可用工具定义。模型发起调用后，Dashboa
 GPT 图片沿用 `/api/cc-attachments` 的上传、预览、清除与 Haven 轮次持久化；每次只发一张 JPEG、PNG 或 WebP（压缩前 25 MB，压缩后 2 MB）。没有新图时，在当前滚动历史范围内重带最近一张未清除的 GPT 图片。读取失败或超预算不降级为纯文字；文档和生图不开放。请求身份依旧由 request_id 与请求指纹共同校验，附件 ID 会参与指纹，重试不重复绑定历史图。
 
 - 引擎及轮次 `source` 固定为 `gpt_subscription`；实现为 `app/lib/gptSubscription/{contract,context,transport,runner}.ts`，不进入 Claude SDK。浏览器安全类型由 `app/cc/types.ts` 重导出 `GptRequest/GptEventMap/GptDone/GptError/GptUsage`；旧 CC/selfhost 类型和行为保持兼容。
-- 每窗口的选择以 Haven 为事实源：`local_engine_preference="gpt_subscription"`，`gpt_subscription_overrides={model}`；旧窗口缺省 `{}`，不会覆盖 `cc_overrides/selfhost_overrides`。`POST /api/cc-session-settings` 接 `{session_id,persona_id,engine:"gpt_subscription",model}`，CAS 保存并返回 `{ok,applied:false,session}`，表示下轮使用，不启动或修改 Claude 进程。`PATCH /api/cc-turns` 也接受该引擎偏好。协作者 engine 字段可携带 GPT 值，但首版模型选择只存本窗口，不增设协作者 GPT 默认模型。
+- 每窗口的选择以 Haven 为事实源：`local_engine_preference="gpt_subscription"`，`gpt_subscription_overrides={model, effort?}`；旧窗口缺省 `{}`，不会覆盖 `cc_overrides/selfhost_overrides`。`POST /api/cc-session-settings` 接 `{session_id,persona_id,engine:"gpt_subscription",model}`，CAS 保存并返回 `{ok,applied:false,session}`，表示下轮使用，不启动或修改 Claude 进程。`PATCH /api/cc-turns` 也接受该引擎偏好。协作者 engine 字段可携带 GPT 值，但首版模型选择只存本窗口，不增设协作者 GPT 默认模型。
 
 | 方法与路由 | 请求与响应 |
 |---|---|
@@ -166,13 +166,13 @@ GPT 图片沿用 `/api/cc-attachments` 的上传、预览、清除与 Haven 轮�
 SSE 事件沿用聊天名称，所有事件带递增的 `id`；具体 payload 以 `GptEventMap` 为准：
 
 - `start/init`：请求、窗口、引擎及实际所选模型；`delta={id:"text-0",text}`，正文是增量。
-- `recall`：沿用 `CcRecallInfo` 的卡片与注入信息；`context` 是应用侧预算与估算，`model_context_limit:null`，不是官方模型上限。`usage={usage}`，其中 usage 为官方实际数字或 null，单个未提供字段也为 null。
+- `recall`：沿用 `CcRecallInfo` 的卡片与注入信息；`context` 是应用侧预算与估算，`model_context_limit` 取模型目录已验证的容量，未取得保持 null；真实占用来自最后一次调用的输入与输出，不使用工具步骤累计 usage。`usage={usage}`，其中 usage 为官方实际数字或 null，单个未提供字段也为 null。
 - `error`：`code/message/stage/retryable/request_id`，可附 `action/http_status/generated_not_saved/persistence_unknown/partial_saved`。授权或额度提示保留 Gateway 的 reconnect / usage_settings 等 action；不推断额度恢复时间。
 - `done` **只在严格保存成功后发出**，包含永久 turn/round/user/assistant ID、`engine/model/usage/idempotent_replay/outcome/interrupted/elapsed_ms`。`outcome=completed|cancelled|failed`；只有 completed 是模型成功。取消和失败后的已保存轮次同样有 done，但 interrupted=true，失败提示还会带 partial_saved=true。模型前失败没有保存正文，不发 done。
 
 用量不转换成 Claude 成本、缓存写入或 Pro 余量。UI 用 `CcMessage.gptUsage/gptOutcome`，不把 GPT 数据强塞进 `CcTurnUsage`；有待核对保存的消息可用 `gptRetryRequest` 保留完整原请求。
 
-GPT token 总数在消息原操作栏显示，点击展开沿用原明细样式；官方总数缺失且输入/输出均已取得时只相加这两项，缓存是输入子集、推理是输出子集，不再相加。缺失数字显示“未取得”，真实零保留。模型/来源与上下文入口服从现有运行信息开关；Token 开关独立控制总数和明细，失败与保存核对入口不受两者影响。`CcMessage.gptContext` 从实时 `context` 或 Haven `raw_json.context` 规范化而来，与 CC context 分开；应用输入预算不当作模型上限，模型上限未知时不生成占比，也不借用其他引擎数据。`gptElapsedMs` 取完成事件的 `elapsed_ms`，0（已存记录重放的占位值）视为未取得；当前 runner 未把耗时写入历史，刷新恢复缺失耗时显示“未取得”，不推算。以上字段只作浏览器展示投影，不新增持久层或本地缓存。额度沿用现有位置显示“未取得”，未接入尚未真实核验的额度候选证据，`scope:unverified` 不视为账号总额度。
+GPT token 总数在消息原操作栏显示，点击展开沿用原明细样式；官方总数缺失且输入/输出均已取得时只相加这两项，缓存是输入子集、推理是输出子集，不再相加。缺失数字显示“未取得”，真实零保留。消息级模型/来源与上下文入口服从现有运行信息开关，顶部姓名下渠道/模型/力度常显；Token 开关独立控制总数和明细，失败与保存核对入口不受两者影响。`CcMessage.gptContext` 从实时 `context` 或 Haven `raw_json.context` 规范化而来，与 CC context 分开；应用输入预算不当作模型上限，模型上限未知时不生成占比，也不借用其他引擎数据。`gptElapsedMs` 取完成事件的 `elapsed_ms`，0（已存记录重放的占位值）视为未取得；当前 runner 未把耗时写入历史，刷新恢复缺失耗时显示“未取得”，不推算。以上字段只作浏览器展示投影，不新增持久层或本地缓存。额度沿用现有位置显示“未取得”，未接入尚未真实核验的额度候选证据，`scope:unverified` 不视为账号总额度。
 
 窗口配置 CAS、滚动上下文加载及图片读取成功后，才进行 Haven 持久请求登记并进入生成。准备失败不消耗 request_id 的永久准入，可用完整原 body 和同一 request_id 重试。明确的图片拒绝或历史图片超出预算时，前端解除该次待核对状态并提示重新选图；已有生成但保存未确认时仍须核对 Haven。已登记请求的永久防重规则不变。
 
@@ -184,4 +184,6 @@ GPT 的 instructions 只放人设、窗口背景与固定能力说明；本轮�
 
 上下文与保存实现细节见 `docs/architecture.md`「GPT 文字 runner」；Gateway 授权、传输、登记与后端持久层事实见 Haven `docs/reference.md`。UI 发送/停止/恢复必须实现上表的 SSE 与 JSON 两种响应，不能只解析一种。
 
-GPT 上下文审计复用 `GET /api/cc-context-audit?session_id=…` 与现有面板。窗口偏好为 GPT 或显式 `engine=gpt_subscription` 时返回独立 GPT 投影，不走 CC transcript、工具或当前背景重建；返回连续轮次的真实 usage、估算 context 和发送前指纹，旧数据缺证据保留 null。`before_cursor` 与 `before_turn_id` 分别翻页审计记录和历史轮次（0 表示对应列表已读完）；接口返回 `before_cursor/before_turn_id/has_more_turns`，并精确补查当前页轮次的审计记录，避免失败请求挤占分页后把已有证据误报为未记录。`records_error` 明确区分读取失败与旧数据未记录。模型真实上限未知；缓存 token 是输入子集，不制造缓存写入或账号剩余额度。完整比较语义见 architecture「GPT 上下文审计」。
+GPT 上下文审计复用 `GET /api/cc-context-audit?session_id=…` 与现有面板。窗口偏好为 GPT 或显式 `engine=gpt_subscription` 时返回独立 GPT 投影，不走 CC transcript、工具或当前背景重建；返回连续轮次的真实 usage、估算 context 和发送前指纹，旧数据缺证据保留 null。`before_cursor` 与 `before_turn_id` 分别翻页审计记录和历史轮次（0 表示对应列表已读完）；接口返回 `before_cursor/before_turn_id/has_more_turns`，并精确补查当前页轮次的审计记录，避免失败请求挤占分页后把已有证据误报为未记录。`records_error` 明确区分读取失败与旧数据未记录。模型容量仅采用目录已验证值，缺失保持未知；缓存 token 是输入子集，不制造缓存写入或账号剩余额度。完整比较语义见 architecture「GPT 上下文审计」。
+
+GPT 模型目录透传有效的 `contextWindow/maxOutputTokens/reasoningEfforts/defaultReasoningEffort`；不根据模型名推断容量或力度。窗口和顶部快捷入口可保存 GPT 力度至 Haven JSON 设置，普通发送、后台请求及换窗沿用所选力度，真正发送 `reasoning.effort`，上游未提供支持项时只保留默认选择。会话信息使用真实占用优先、缺失才显示估算，模型切换后等待新调用确认，不借用旧模型占比。

@@ -98,6 +98,7 @@ type SessionHistorySnapshot = {
   ccRoutePicks: CcRoutePicks
   selfhostPick: CcUpstreamPick
   gptModel: string
+  gptEffort: string
   webSettings: CcWebSettings
   promptModuleOverrides: Record<string, boolean>
   credChosen: boolean
@@ -197,6 +198,7 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
   const [localEnginePreference, setLocalEnginePreference] = useState<CcEngine>('cc')
   const [engineSaving, setEngineSaving] = useState(false)
   const [gptModel, setGptModel] = useState('')
+  const [gptEffort, setGptEffort] = useState('')
   const [gptModelSaving, setGptModelSaving] = useState(false)
   const [promptModuleOverrides, setPromptModuleOverrides] = useState<Record<string, boolean>>({})
   const [promptModulesSaving, setPromptModulesSaving] = useState(false)
@@ -287,7 +289,7 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
   const resumeHintLaneIdRef = useRef('')
   // 5.5 换窗 handoff：首条消息带走的数据。发完即清。
   const handoffRef = useRef<{ snapshot: HandoffPayload['snapshot'] } | null>(null)
-  const gptHandoffAttempt = useRef<{ sourceId: string; personaId: string; model: string; snapshot: HandoffPayload['snapshot']; nextId: string } | null>(null)
+  const gptHandoffAttempt = useRef<{ sourceId: string; personaId: string; model: string; effort: string; snapshot: HandoffPayload['snapshot']; nextId: string } | null>(null)
   const dailyReviewEnabledRef = useRef(false)
   const gptAccount = useGptConnection(effectiveEngine === 'gpt_subscription')
   const gptReady = gptAccount.ready && Boolean(gptAccount.models?.ok
@@ -722,6 +724,7 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
           ccRoutePicks: ccRoutePicksRef.current,
           selfhostPick: selfhostPickRef.current,
           gptModel,
+          gptEffort,
           webSettings,
           promptModuleOverrides,
           credChosen,
@@ -777,6 +780,7 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
         ccRoutePicksRef.current = cached.ccRoutePicks || routePicksFromConfig(upstreamRef.current)
         selfhostPickRef.current = cached.selfhostPick
         setGptModel(cached.gptModel || '')
+        setGptEffort(cached.gptEffort || '')
         setWebSettings(cached.webSettings)
         const cachedPromptOverrides = cached.promptModuleOverrides || {}
         setPromptModuleOverrides(cachedPromptOverrides)
@@ -793,7 +797,7 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
         setHistoryBeforeId(null)
         setHasEarlierHistory(false)
         setLocalEnginePreference('cc')
-        setGptModel('')
+        setGptModel(''); setGptEffort('')
         setPromptModuleOverrides({})
         promptModuleOverridesRef.current = {}
         setMode('chat')
@@ -841,7 +845,7 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
           const sessionState = data.session as {
             local_engine_preference?: string
             selfhost_overrides?: { provider_id?: unknown; model?: unknown }
-            gpt_subscription_overrides?: { model?: unknown }
+            gpt_subscription_overrides?: { model?: unknown; effort?: unknown }
             cc_overrides?: {
               active_cred?: unknown
               subscription?: { model?: unknown; effort?: unknown; thinking?: unknown }
@@ -858,6 +862,7 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
           const restoredEngine = sessionState?.local_engine_preference === 'gpt_subscription' ? 'gpt_subscription'
             : sessionState?.local_engine_preference === 'selfhost' ? 'selfhost' : 'cc'
           const restoredGptModel = String(sessionState?.gpt_subscription_overrides?.model || '').trim()
+          const restoredGptEffort = String(sessionState?.gpt_subscription_overrides?.effort || '').trim()
           const selfhostProviderId = String(sessionState?.selfhost_overrides?.provider_id || '').trim()
           const selfhostModel = String(sessionState?.selfhost_overrides?.model || '').trim()
           const restoredPromptModuleOverrides = sessionState?.prompt_module_overrides
@@ -965,6 +970,7 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
           setPick(restoredPick)
           setLocalEnginePreference(restoredEngine)
           setGptModel(restoredGptModel)
+          setGptEffort(restoredGptEffort)
           setPromptModuleOverrides(restoredPromptModuleOverrides)
           promptModuleOverridesRef.current = restoredPromptModuleOverrides
           resumeHintRef.current = meta.ccSessionId
@@ -993,6 +999,7 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
             ccRoutePicks: restoredCcRoutePicks,
             selfhostPick: restoredSelfhostPick,
             gptModel: restoredGptModel,
+            gptEffort: restoredGptEffort,
             webSettings: restoredWebSettings,
             promptModuleOverrides: restoredPromptModuleOverrides,
             credChosen: restoredCredChosen,
@@ -1132,7 +1139,7 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
     setAutoAllowEdits(false)
     setSettingsNote('')
     setLocalEnginePreference('cc')
-    setGptModel('')
+    setGptModel(''); setGptEffort('')
     setPromptModuleOverrides({})
     promptModuleOverridesRef.current = {}
     lastRoundIdRef.current = 0
@@ -1249,8 +1256,9 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
     }
   }, [isRemote, localEnginePreference, personaId, pick, sessionId, mode, sending, engineSaving, gptModelSaving, pending.length])
 
-  const saveGptModel = useCallback(async (value: string) => {
+  const saveGptModel = useCallback(async (value: string, nextEffort?: string) => {
     const model = value.trim()
+    const effort = nextEffort ?? (model === gptModel ? gptEffort : '')
     if (!model || !sessionId || !personaId || gptModelSaving || sending) return
     if (!gptAccount.ready || !gptAccount.models?.ok || !gptAccount.models.models.some(item => item.slug === model)) {
       setSettingsNote('请先刷新连接状态，并从当前账号的模型列表中选择。'); return
@@ -1263,17 +1271,18 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
     setSettingsNote('正在保存 GPT 模型…')
     try {
       const response = await fetch('/api/cc-session-settings', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ session_id: sessionId, persona_id: personaId, engine: 'gpt_subscription', model }) })
+        body: JSON.stringify({ session_id: sessionId, persona_id: personaId, engine: 'gpt_subscription', model, effort }) })
       const data = await response.json()
       if (!response.ok || !data.ok) throw new Error(String(data.error || 'GPT 模型保存失败'))
       if (currentSessionRef.current !== sessionId) return
       setGptModel(String(data.session?.gpt_subscription_overrides?.model || model))
+      setGptEffort(String(data.session?.gpt_subscription_overrides?.effort || ''))
       historyCacheRef.current.delete(sessionId)
       setSettingsNote('GPT 模型已保存到 Haven，下一轮生效')
     } catch (reason) {
       if (currentSessionRef.current === sessionId) setSettingsNote((reason as Error).message || '模型保存失败，请重试')
     } finally { setGptModelSaving(false) }
-  }, [sessionId, personaId, gptModelSaving, sending, gptAccount.ready, gptAccount.models])
+  }, [sessionId, personaId, gptModel, gptEffort, gptModelSaving, sending, gptAccount.ready, gptAccount.models])
 
   const setPromptModuleEnabled = useCallback(async (
     moduleId: string,
@@ -1324,13 +1333,13 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
         if (sending || historyLoading || gptModelSaving || engineSaving) throw new Error('请等当前操作结束后再换窗')
         const previous = gptHandoffAttempt.current
         if (previous?.sourceId === sessionId && previous.personaId === personaId
-          && previous.model === gptModel && previous.snapshot === payload.snapshot) nextId = previous.nextId
-        gptHandoffAttempt.current = { sourceId: sessionId, personaId, model: gptModel, snapshot: payload.snapshot, nextId }
+          && previous.model === gptModel && previous.effort === gptEffort && previous.snapshot === payload.snapshot) nextId = previous.nextId
+        gptHandoffAttempt.current = { sourceId: sessionId, personaId, model: gptModel, effort: gptEffort, snapshot: payload.snapshot, nextId }
         const response = await fetch('/api/cc-session-settings', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ session_id: nextId, persona_id: personaId, engine: 'gpt_subscription',
-            model: gptModel, handoff_snapshot: payload.snapshot }),
+            model: gptModel, ...(gptEffort ? { effort: gptEffort } : {}), handoff_snapshot: payload.snapshot }),
         })
         const result = await response.json().catch(() => null)
         if (!response.ok || !result?.ok) throw new Error(result?.error || '换窗资料未能确认保存，请重试')
@@ -1357,7 +1366,7 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
       setHasEarlierHistory(false)
       if (!keepGpt) {
         setLocalEnginePreference('cc')
-        setGptModel('')
+        setGptModel(''); setGptEffort('')
       }
       setPromptModuleOverrides({})
       promptModuleOverridesRef.current = {}
@@ -1384,7 +1393,7 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
       handoffRef.current = keepGpt ? null : { snapshot: payload.snapshot }
       return true
     },
-    [sessionId, draft, upstream, webDefaults, effectiveEngine, personaId, gptModel, sending, historyLoading, gptModelSaving, engineSaving],
+    [sessionId, draft, upstream, webDefaults, effectiveEngine, personaId, gptModel, gptEffort, sending, historyLoading, gptModelSaving, engineSaving],
   )
 
   /**
@@ -1538,7 +1547,7 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
   }, [webSettings])
 
   const gpt = useGptChat({ sessionId, personaId, enabled: effectiveEngine === 'gpt_subscription',
-    ready: !historyLoading, model: gptModel, mode, messagesRef, currentSessionRef, abortRef, lastRoundIdRef,
+    ready: !historyLoading, model: gptModel, effort: gptEffort, mode, messagesRef, currentSessionRef, abortRef, lastRoundIdRef,
     setMessages, setSending, setError, setDraft,
     requestContext: () => ({ include_daily_review: dailyReviewEnabledRef.current,
       ...(handoffRef.current ? { handoff_snapshot: handoffRef.current.snapshot } : {}) }),
@@ -2408,6 +2417,7 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
     effectiveEngine,
     engineSaving,
     gptModel,
+    gptEffort,
     gptModelSaving,
     gptAccount,
     gptReady,

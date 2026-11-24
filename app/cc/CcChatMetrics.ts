@@ -94,17 +94,24 @@ export function getCcChatMetrics(chat: Chat, people: People, cacheClock: number)
   if (chat.effectiveEngine === 'gpt_subscription') {
     const latestGpt = [...chat.messages].reverse().find(message =>
       message.role === 'assistant' && message.engine === 'gpt_subscription')
-    const gptTokens = latestGpt?.gptContext?.inputTokensEstimated ?? 0
-    const gptMax = latestGpt?.gptContext?.modelContextLimit ?? 0
+    const sameModel = latestGpt?.model === chat.gptModel
+    const latestContext = sameModel ? latestGpt?.gptContext : null
+    const actualInput = latestContext?.inputTokensActual ?? (sameModel && !latestGpt?.tools?.length ? latestGpt?.gptUsage?.input_tokens : null)
+    const actualOutput = latestContext?.outputTokensActual ?? (sameModel && !latestGpt?.tools?.length ? latestGpt?.gptUsage?.output_tokens : null)
+    const actual = actualInput != null && actualOutput != null ? actualInput + actualOutput : null
+    const gptTokens = actual ?? latestContext?.inputTokensEstimated ?? 0
+    const catalogue = chat.gptAccount?.models?.ok ? chat.gptAccount.models.models.find(item => item.slug === chat.gptModel) : undefined
+    const gptMax = catalogue?.contextWindow ?? latestContext?.modelContextLimit ?? 0
     return {
-      shownModel: latestGpt?.model || chat.gptModel, shownProvider: 'GPT 订阅', contextSnapshot: null,
-      gptContext: latestGpt?.gptContext || null, ctxTokens: gptTokens, ctxMax: gptMax, cacheLabel: '',
+      shownModel: chat.gptModel || latestGpt?.model || '', shownProvider: 'GPT 订阅', contextSnapshot: null,
+      gptContext: latestContext ? { ...latestContext, inputTokensActual: actualInput, outputTokensActual: actualOutput } : null,
+      gptContextEstimated: actual === null, ctxTokens: gptTokens, ctxMax: gptMax, cacheLabel: '',
       displayStats: { ...displayStats, contextSnapshot: null, contextTokens: gptTokens, contextMaxTokens: gptMax,
         cacheRefreshedAt: 0, cacheRemainingMs: 0, cacheSystemRemainingMs: 0,
         lastCompaction: null, compactionCount: 0, totalCostUsd: 0, recentCosts: [] },
       totalChars, conversationText, systemPromptText,
     }
   }
-  return { shownModel, shownProvider, contextSnapshot, gptContext: null, ctxTokens, ctxMax, cacheLabel,
+  return { shownModel, shownProvider, contextSnapshot, gptContext: null, gptContextEstimated: false, ctxTokens, ctxMax, cacheLabel,
     displayStats, totalChars, conversationText, systemPromptText }
 }

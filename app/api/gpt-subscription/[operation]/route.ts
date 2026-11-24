@@ -73,7 +73,15 @@ function project(operation: string, value: unknown): PublicResponse {
     const item = record(value)
     const slug = text(item.slug), displayName = text(item.displayName)
     if (!slug || typeof item.slug !== 'string' || slug !== item.slug) throw new Error('invalid_gateway_response')
-    return { slug, displayName: displayName || slug }
+    const positive = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) > 0 && Number(value) <= 100_000_000
+    const efforts = Array.isArray(item.reasoningEfforts) ? item.reasoningEfforts.filter((value): value is string =>
+      typeof value === 'string' && ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(value)) : []
+    return { slug, displayName: displayName || slug,
+      ...(positive(item.contextWindow) ? { contextWindow: item.contextWindow } : {}),
+      ...(positive(item.maxOutputTokens) ? { maxOutputTokens: item.maxOutputTokens } : {}),
+      ...(efforts.length ? { reasoningEfforts: [...new Set(efforts)] } : {}),
+      ...(typeof item.defaultReasoningEffort === 'string' && efforts.includes(item.defaultReasoningEffort)
+        ? { defaultReasoningEffort: item.defaultReasoningEffort } : {}) }
   }) }
 }
 

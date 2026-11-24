@@ -14,6 +14,8 @@ export type GptDisplayContext = {
   inputTokensEstimated: number | null
   applicationInputBudget: number | null
   modelContextLimit: number | null
+  inputTokensActual?: number | null
+  outputTokensActual?: number | null
   includedHistoryRounds: number | null
   omittedHistoryRounds: number | null
 }

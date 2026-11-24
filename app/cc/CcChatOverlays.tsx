@@ -88,9 +88,12 @@ export default function CcChatOverlays({ scope }: { scope: CcChatScope }) {
           engineDisabled={chat.engineSaving || chat.gptModelSaving || chat.historyLoading || chat.sending}
           isRemote={chat.isRemote}
           gptModel={chat.gptModel}
+          gptEffort={chat.gptEffort}
+          gptContextEstimated={scope.metrics.gptContextEstimated}
           gptModelSaving={chat.gptModelSaving}
           gptAccount={chat.gptAccount}
           onGptModelSave={value => void chat.saveGptModel(value)}
+          onGptEffortSave={value => void chat.saveGptModel(chat.gptModel, value)}
           mode={chat.mode}
           onModeChange={chat.setMode}
           modeLocked={chat.modeLocked}

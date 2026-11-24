@@ -65,7 +65,7 @@ describe('GPT reuses message display positions and preferences', () => {
     expect(normalizeGptContext({ input_tokens_estimated: -1, application_input_budget: '120000' })).toBeNull()
   })
   it('reads only the latest GPT estimate and never borrows Claude context or application budget as a model cap', () => {
-    const chat = { effectiveEngine: 'gpt_subscription', gptModel: 'selected-model', upstream: { subscriptionModels: [] },
+    const chat = { effectiveEngine: 'gpt_subscription', gptModel: 'actual-model', upstream: { subscriptionModels: [] },
       pick: { kind: 'subscription', model: '' }, stats: { contextTokens: 99999, contextMaxTokens: 200000,
         contextSnapshot: null, compactionCount: 0 }, promptModuleOverrides: {}, messages: [
         { id: 'cc', role: 'assistant', text: '', laneId: 'subscription', context: { inputTokensEstimated: 99999 } },
@@ -78,7 +78,20 @@ describe('GPT reuses message display positions and preferences', () => {
     chat.messages.push({ id: 'new', role: 'assistant', text: '', createdAt: 1, engine: 'gpt_subscription' })
     expect(getCcChatMetrics(chat, people, 0)).toMatchObject({ ctxTokens: 0, ctxMax: 0 })
   })
-  it('uses the runtime switch in the existing topbar and preserves a genuine zero estimate', () => {
+  it('uses last-call actual occupancy, including cached tokens, rather than summed tool-step usage', () => {
+    const chat = { effectiveEngine: 'gpt_subscription', gptModel: 'actual-model', upstream: { subscriptionModels: [] },
+      pick: { kind: 'subscription', model: '' }, stats: { contextSnapshot: null, compactionCount: 0 },
+      promptModuleOverrides: {}, gptAccount: { models: { ok: true, models: [{ slug: 'actual-model', contextWindow: 400000 }] } },
+      messages: [{ role: 'assistant', text: '', engine: 'gpt_subscription', model: 'actual-model', tools: [{ name: 'fixture' }],
+        gptUsage: { input_tokens: 200000, output_tokens: 1000, cached_tokens: 190000 },
+        gptContext: { inputTokensEstimated: 120000, inputTokensActual: 100000, outputTokensActual: 500 } }],
+    } as unknown as Parameters<typeof getCcChatMetrics>[0]
+    const people = { active: { promptModules: [], basePrompt: '', purpose: '', memoryEntries: [] } } as Parameters<typeof getCcChatMetrics>[1]
+    expect(getCcChatMetrics(chat, people, 0)).toMatchObject({ ctxTokens: 100500, ctxMax: 400000, gptContextEstimated: false })
+    chat.gptModel = 'new-model'
+    expect(getCcChatMetrics(chat, people, 0).ctxTokens).toBe(0)
+  })
+  it('always shows the GPT model below the name while the runtime switch controls only extra diagnostics', () => {
     const scope = { chat: { effectiveEngine: 'gpt_subscription', gptModel: 'test-gpt-model',
       pick: { kind: 'subscription' }, upstream: { subscriptionModels: [] }, stats: { turnCount: 1 } },
       people: { active: { name: 'Name', initial: 'N' } }, selectedMessageIds: new Set(),
@@ -86,7 +99,8 @@ describe('GPT reuses message display positions and preferences', () => {
         gptContext: { inputTokensEstimated: 0 } } } as unknown as CcChatScope
     preferences.showRuntimeInfo = false
     const hidden = renderToStaticMarkup(createElement(CcTopbar, { scope }))
-    expect(hidden).not.toContain('test-gpt-model')
+    expect(hidden).toContain('test-gpt-model')
+    expect(hidden).toContain('上游默认')
     expect(hidden).not.toContain('Context')
     expect(hidden).toContain('额度未取得')
     preferences.showRuntimeInfo = true

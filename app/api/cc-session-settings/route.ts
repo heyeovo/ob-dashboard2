@@ -4,6 +4,7 @@ import { getConversationSession, patchConversationSessionState } from '@/app/lib
 import type { HandoffSnapshot } from '@/app/lib/cc/handoffSnapshot'
 import { isDeepStrictEqual } from 'node:util'
 import { ccLaneId } from '@/app/lib/cc/ccOptions'
+import { getGptModelCapabilities } from '@/app/lib/gptSubscription/modelCapabilities'
 
 // 「本窗口设置」里能中途改的那几项（5.2）。
 //
@@ -36,6 +37,15 @@ export async function POST(request: NextRequest) {
     }
     const current = await getConversationSession(sessionId)
     if (!current.ok) return Response.json({ ok: false, error: current.error }, { status: 502 })
+    const effort = body.effort === undefined
+      ? (current.session?.gpt_subscription_overrides?.model === model ? current.session.gpt_subscription_overrides.effort || '' : '')
+      : body.effort
+    if (typeof effort !== 'string' || !['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(effort)) {
+      return Response.json({ ok: false, error: 'GPT 力度无效' }, { status: 400 })
+    }
+    if (effort && !(await getGptModelCapabilities(model))?.reasoningEfforts?.includes(effort)) {
+      return Response.json({ ok: false, error: '当前模型未确认支持所选力度，请刷新模型列表' }, { status: 400 })
+    }
     const snapshot = body.handoff_snapshot as Partial<HandoffSnapshot> | undefined
     if (snapshot !== undefined) {
       if (!snapshot || snapshot.version !== 1 || typeof snapshot.content !== 'string'
@@ -47,6 +57,7 @@ export async function POST(request: NextRequest) {
         const saved = current.session
         if (saved.persona_id === personaId && saved.local_engine_preference === 'gpt_subscription'
           && saved.gpt_subscription_overrides?.model === model && saved.mode === 'chat'
+          && (saved.gpt_subscription_overrides?.effort || '') === effort
           && isDeepStrictEqual(saved.handoff_snapshot, snapshot)) {
           return Response.json({ ok: true, applied: false, session: saved })
         }
@@ -55,7 +66,7 @@ export async function POST(request: NextRequest) {
     }
     const result = await patchConversationSessionState({
       sessionId, personaId, localEnginePreference: 'gpt_subscription',
-      gptSubscriptionOverrides: { model }, expectedStateVersion: current.session?.state_version ?? 0,
+      gptSubscriptionOverrides: { model, ...(effort ? { effort } : {}) }, expectedStateVersion: current.session?.state_version ?? 0,
       ...(snapshot === undefined ? {} : { mode: 'chat', dailyReviewEnabled: false, handoffSnapshot: snapshot as HandoffSnapshot }),
     })
     if (!result.ok) return Response.json({ ok: false, error: result.error }, { status: result.httpStatus || 502 })

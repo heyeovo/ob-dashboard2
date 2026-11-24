@@ -90,12 +90,15 @@ describe('GPT context projection', () => {
     expect(result.context.model_context_limit).toBeNull()
     expect(result.context.context_revision).toBe(3)
   })
-  it('uses rolling background instead of fixed review snapshot and rejects oversized fixed context', () => {
+  it('uses rolling background and enforces only a known model capacity without inventing 120k', () => {
     const rollingSession = { ...session, rolling_context: { ...session.rolling_context, strategy: 'daily_rolling' as const } }
     const result = buildGptContext({ persona, session: rollingSession, history: [], rollingAppend: '冻结钉选和所选日期回顾', recall: '', text: 'hi' })
     expect(result.instructions).toContain('冻结钉选和所选日期回顾')
     expect(result.instructions).not.toContain('昨天回顾')
-    expect(() => buildGptContext({ persona, session, history: [], rollingAppend: '', recall: '字'.repeat(200_000), text: 'hi' })).toThrow()
+    const large = { persona, session, history: [], rollingAppend: '', recall: '字'.repeat(200_000), text: 'hi' }
+    expect(buildGptContext(large).context.application_input_budget).toBeNull()
+    expect(buildGptContext({ ...large, modelContextLimit: 1_000_000 }).context.model_context_limit).toBe(1_000_000)
+    expect(() => buildGptContext({ ...large, modelContextLimit: 128_000 })).toThrow('请换窗继续')
   })
 
   it.each(['', '第一轮召回'])('preserves the complete sent prefix with recall %j when a different recall follows', recall => {
@@ -125,15 +128,17 @@ describe('GPT context projection', () => {
     expect(result.input.slice(0, -1).map(message => message.content)).toEqual(history.map(turn => turn.user_text))
   })
 
-  it('reserves a message slot for the current recall when trimming history', () => {
+  it('keeps all history at the message boundary and refuses overflow instead of silently trimming', () => {
     const history = Array.from({ length: 999 }, (_, i) => ({ round_id: i + 1,
       user_text: '问', assistant_text: '答', raw_json: '{}' })) as HavenTurn[]
     const result = buildGptContext({ persona, session, history, rollingAppend: '', recall: '本轮召回', text: '新问题' })
-    expect(result.context.omitted_history_rounds).toBe(1)
-    expect(result.context.included_history_rounds).toBe(998)
-    expect(result.input).toHaveLength(1998)
+    expect(result.context.omitted_history_rounds).toBe(0)
+    expect(result.context.included_history_rounds).toBe(999)
+    expect(result.input).toHaveLength(2000)
     expect(result.sourceRounds).toHaveLength(result.input.length)
-    expect(result.sourceRounds[0]).toBe(2)
+    expect(result.sourceRounds[0]).toBe(1)
     expect(result.sourceRounds.slice(-2)).toEqual([null, null])
+    expect(() => buildGptContext({ persona, session, history: [...history, history[0]], rollingAppend: '',
+      recall: '本轮召回', text: '新问题' })).toThrow('没有裁剪或压缩历史')
   })
 })

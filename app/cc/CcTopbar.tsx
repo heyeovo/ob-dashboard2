@@ -26,9 +26,14 @@ export default function CcTopbar({ scope }: { scope: CcChatScope }) {
   const mode = gpt ? 'GPT' : selfhost ? '自建' : chat.mode === 'work' ? 'WORK' : 'CHAT'
   const channel = chat.pick.kind === 'subscription' ? 'Pro' : shownProvider || 'API'
   const model = prettyModelName(gpt ? chat.gptModel : chat.pick.model || shownModel || '')
-  const effort = chat.pick.effort
+  const gptModels = chat.gptAccount?.models?.ok ? chat.gptAccount.models.models : []
+  const gptCapabilities = gptModels.find(item => item.slug === chat.gptModel)
+  const effort = gpt ? chat.gptEffort || gptCapabilities?.defaultReasoningEffort || '' : chat.pick.effort
   const effortLabel = effort === 'xhigh' ? 'XHigh' : effort ? effort[0].toUpperCase() + effort.slice(1) : ''
   const models = modelsFor(chat.upstream, chat.pick.kind, chat.pick.providerId)
+  const selectableModels = gpt ? gptModels.map(item => item.slug) : models
+  const effortOptions = gpt ? [{ id: '', label: '上游默认' }, ...(gptCapabilities?.reasoningEfforts || [])
+    .map(id => ({ id, label: id === 'xhigh' ? 'XHigh' : id[0].toUpperCase() + id.slice(1) }))] : EFFORT_OPTIONS
   return (
     <>
       <div className="cc-topbar flex min-w-0 items-center gap-2 px-3 py-2 md:gap-3 md:px-4">
@@ -54,41 +59,43 @@ export default function CcTopbar({ scope }: { scope: CcChatScope }) {
             <span className="truncate font-[family-name:var(--font-display)] text-md font-semibold text-[var(--color-text-heading)]">{people.active.name}</span>
             <span className={`shrink-0 rounded-full px-2 py-0.5 text-2xs font-semibold tracking-[var(--label-tracking)] ${mode === 'CHAT' ? 'bg-[var(--color-primary-soft)] text-[var(--color-primary)]' : 'bg-[var(--color-surface-tertiary)] text-[var(--color-text-secondary)]'}`}>{mode}</span>
           </div>
-          {!gpt || showRuntimeInfo ? <div ref={quickRef} className="relative max-w-full">
-            <button type="button" onClick={() => gpt ? setWinSetOpen(true) : !selfhost && setQuickOpen(open => !open)} disabled={selfhost}
+          <div ref={quickRef} className="relative max-w-full">
+            <button type="button" onClick={() => !selfhost && setQuickOpen(open => !open)} disabled={selfhost}
               aria-expanded={quickOpen} aria-haspopup="menu"
               className="flex max-w-full items-center gap-0.5 text-left text-2xs text-[var(--color-text-tertiary)] disabled:cursor-default"
-              title={gpt ? '设置 GPT 模型' : selfhost ? '自建引擎' : '切换模型和力度'}>
+              title={selfhost ? '自建引擎' : '切换模型和力度'}>
               <span className="truncate">
-                {gpt ? `GPT 订阅 · ${model || '尚未选择模型'}` : selfhost ? `${(shownProvider || '自建').slice(0, 8)} · ${model || '默认模型'}` : `${channel.slice(0, 8)} · ${model || '默认模型'}${effortLabel ? ` · ${effortLabel}` : ''}`}
+                {gpt ? `GPT 订阅 · ${model || '尚未选择模型'} · ${effortLabel ? `${effortLabel}${chat.gptEffort ? '' : '（默认）'}` : '上游默认'}` : selfhost ? `${(shownProvider || '自建').slice(0, 8)} · ${model || '默认模型'}` : `${channel.slice(0, 8)} · ${model || '默认模型'}${effortLabel ? ` · ${effortLabel}` : ''}`}
               </span>
               {selfhost ? null : <span className={`cc-fold-caret down${quickOpen ? ' open' : ''}`} aria-hidden="true" />}
             </button>
-            {quickOpen && !gpt ? (
+            {quickOpen ? (
               <div className="cc-popmenu absolute left-0 top-full z-50 mt-1.5 flex w-60 flex-col p-1" role="menu">
                 <div className="px-2.5 pb-1 pt-1.5 text-3xs uppercase tracking-[var(--label-tracking)] text-[var(--color-text-disabled)]">Model</div>
-                {models.map(value => (
-                  <button key={value} type="button" role="menuitemradio" aria-checked={chat.pick.model === value}
-                    onClick={() => { void chat.applyPick({ model: value }); setQuickOpen(false) }}
+                {selectableModels.map(value => (
+                  <button key={value} type="button" role="menuitemradio" aria-checked={(gpt ? chat.gptModel : chat.pick.model) === value}
+                    disabled={gpt && (chat.gptModelSaving || chat.sending || !chat.gptAccount.ready)}
+                    onClick={() => { if (gpt) void chat.saveGptModel(value); else void chat.applyPick({ model: value }); setQuickOpen(false) }}
                     className="cc-popmenu-item flex w-full items-center justify-between gap-2 text-left">
                     <span className="truncate">{prettyModelName(value)}</span>
-                    {chat.pick.model === value ? <span className="text-[var(--color-primary)]" aria-hidden="true">✓</span> : null}
+                    {(gpt ? chat.gptModel : chat.pick.model) === value ? <span className="text-[var(--color-primary)]" aria-hidden="true">✓</span> : null}
                   </button>
                 ))}
                 <div className="px-2.5 pb-1 pt-2.5 text-3xs uppercase tracking-[var(--label-tracking)] text-[var(--color-text-disabled)]">Effort</div>
                 <div className="flex flex-wrap gap-1.5 px-2 pb-2">
-                  {EFFORT_OPTIONS.map(option => (
-                    <button key={option.id} type="button" onClick={() => void chat.applyPick({ effort: option.id })}
-                      className={`rounded-full border px-2 py-1 text-meta ${chat.pick.effort === option.id ? 'border-[var(--color-primary)] bg-[var(--color-primary-soft)] text-[var(--color-primary)]' : 'border-[var(--color-border)] text-[var(--color-text-secondary)]'}`}>
+                  {effortOptions.map(option => (
+                    <button key={option.id} type="button" disabled={gpt && (chat.gptModelSaving || chat.sending || !chat.gptAccount.ready)}
+                      onClick={() => gpt ? void chat.saveGptModel(chat.gptModel, option.id) : void chat.applyPick({ effort: option.id as typeof chat.pick.effort })}
+                      className={`rounded-full border px-2 py-1 text-meta ${(gpt ? chat.gptEffort : chat.pick.effort) === option.id ? 'border-[var(--color-primary)] bg-[var(--color-primary-soft)] text-[var(--color-primary)]' : 'border-[var(--color-border)] text-[var(--color-text-secondary)]'}`}>
                       {option.id === 'xhigh' ? 'XHigh' : option.id[0].toUpperCase() + option.id.slice(1)}
                     </button>
                   ))}
                 </div>
               </div>
             ) : null}
-          </div> : null}
+          </div>
           <div className="hidden truncate whitespace-nowrap text-2xs text-[var(--color-text-disabled)] md:block">
-            {chat.stats.turnCount} 轮 · {gpt ? `${showRuntimeInfo ? `Context ${gptContext?.inputTokensEstimated != null ? `估算 ${formatTokens(ctxTokens)}` : '未取得'} · ` : ''}额度未取得` : chat.stats.compacting ? 'Context 压缩中' : ctxTokens > 0 ? `${formatTokens(ctxTokens)}${ctxMax > 0 ? ` / ${formatTokens(ctxMax)}` : ''}` : 'Context 待确认'}
+            {chat.stats.turnCount} 轮 · {gpt ? `${showRuntimeInfo ? `Context ${gptContext?.inputTokensEstimated != null ? `${scope.metrics.gptContextEstimated === false ? '' : '估算 '}${formatTokens(ctxTokens)}${ctxMax > 0 ? ` / ${formatTokens(ctxMax)}` : ''}` : '未取得'} · ` : ''}额度未取得` : chat.stats.compacting ? 'Context 压缩中' : ctxTokens > 0 ? `${formatTokens(ctxTokens)}${ctxMax > 0 ? ` / ${formatTokens(ctxMax)}` : ''}` : 'Context 待确认'}
             {!gpt && chat.stats.totalCostUsd > 0 && chat.pick.kind !== 'subscription' ? ` · ${formatCost(chat.stats.totalCostUsd)}` : ''}
             {chat.effectiveEngine === 'cc' ? ` · ${cacheLabel}` : ''}
           </div>

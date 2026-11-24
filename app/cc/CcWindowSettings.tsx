@@ -71,9 +71,12 @@ type Props = {
   engineDisabled: boolean
   isRemote: boolean | null
   gptModel: string
+  gptEffort?: string
+  gptContextEstimated?: boolean
   gptModelSaving: boolean
   gptAccount: ReturnType<typeof useGptConnection>
   onGptModelSave: (model: string) => void
+  onGptEffortSave?: (effort: string) => void
   mode: CcMode
   onModeChange: (next: CcMode) => void
   modeLocked: boolean
@@ -140,9 +143,12 @@ export default function CcWindowSettings({
   engineDisabled,
   isRemote,
   gptModel,
+  gptEffort = '',
+  gptContextEstimated = true,
   gptModelSaving,
   gptAccount,
   onGptModelSave,
+  onGptEffortSave,
   mode,
   onModeChange,
   modeLocked,
@@ -443,7 +449,18 @@ export default function CcWindowSettings({
               <span className={KEY}>近 {recent.length} 轮累计</span>
               <span className={VAL}>{subscription ? '$0（订阅）' : fmtCost(recentSum)}</span>
             </div>
-            </> : <p className={HINT}>GPT 模型上下文上限未知；不提供 Claude 花费或缓存统计。</p>}
+            </> : <>
+              <div className={ROW}>
+                <span className={KEY}>上次模型调用 Context{shownContextTokens > 0 && gptContextEstimated ? '（估算）' : ''}</span>
+                <span className={VAL}>{shownContextTokens > 0 ? <>
+                  {fmtK(shownContextTokens)}{shownContextMax > 0 ? ` / ${fmtK(shownContextMax)} · ${contextPercent.toFixed(0)}%` : ''}
+                </> : '等待模型调用确认'}</span>
+              </div>
+              <div className={`${HINT} text-right`}>
+                {shownContextMax > 0 ? `${contextState} · 约剩 ${fmtK(Math.max(0, shownContextMax - shownContextTokens))}` : '模型容量尚未取得，不估造占比'}
+              </div>
+              <p className={HINT}>容量包含输入与回复，请提前换窗；不会自动裁剪或压缩历史。缓存 token 也计入上下文。</p>
+            </>}
           </div>
 
           {engine === 'cc' ? (
@@ -659,6 +676,17 @@ export default function CcWindowSettings({
           )}
           {isGpt && gptAccount.models?.ok && !gptModels.length
             ? <p className={HINT}>账号没有返回可用模型，请刷新或检查账号模型权限。</p> : null}
+          {isGpt ? <>
+            <div className={LABEL}>力度</div>
+            <div className="mb-3 flex flex-wrap gap-1">
+              {[{ id: '', label: '上游默认' }, ...(gptModels.find(item => item.slug === gptModel)?.reasoningEfforts || [])
+                .map(id => ({ id, label: id === 'xhigh' ? 'XHigh' : id[0].toUpperCase() + id.slice(1) }))].map(option => (
+                <button key={option.id} type="button" disabled={engineDisabled || gptModelSaving || !gptAccount.ready}
+                  className={`${seg(gptEffort === option.id)} px-1 text-meta`}
+                  onClick={() => onGptEffortSave?.(option.id)}>{option.label}</button>
+              ))}
+            </div>
+          </> : null}
 
           {!isGpt ? <>
           <div className={LABEL}>力度</div>

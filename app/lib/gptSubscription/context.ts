@@ -5,8 +5,6 @@ import { estimateTokens } from '../selfhost/contextBudget'
 import type { HavenConversationSession, HavenTurn } from '../havenTurns'
 import { GptTransportError, type GptInput, type GptImageContent } from './transport'
 
-// Application admission budget, not a claimed GPT model context-window size.
-export const GPT_INPUT_BUDGET = 120_000
 export function turnRecall(turn: HavenTurn): string {
   try {
     const raw = JSON.parse(turn.raw_json || '{}')
@@ -52,6 +50,8 @@ export function buildGptContext(input: {
   persona: HavenPersona; session: HavenConversationSession; history: HavenTurn[]
   rollingAppend: string; recall: string; text: string; now?: Date; mcpEnabled?: boolean; wake?: boolean
   image?: { url: string; roundId: number | null }
+  modelContextLimit?: number | null
+  toolDefinitions?: unknown
 }) {
   const persona = buildPersonaAppend(input.persona, input.session.prompt_module_overrides)
   const window = composeWindowPersonaAppend(persona, input.session, input.session.session_id, input.rollingAppend)
@@ -74,21 +74,23 @@ export function buildGptContext(input: {
   const currentTime = beijingRuntimeContext(input.now)
   const current = `${input.text}\n\n${currentTime}`
   const fixed = Math.ceil((estimateTokens(instructions) + estimateTokens(current)
-    + estimateTokens(recalledCurrent) + 16 + (recalledCurrent ? 8 : 0)) * 1.05)
-  if (fixed > GPT_INPUT_BUDGET) throw new Error('人设、背景和当前消息过长，请减少带入的日期或记忆')
+    + estimateTokens(recalledCurrent) + estimateTokens(input.toolDefinitions ? JSON.stringify(input.toolDefinitions) : '')
+    + 16 + (recalledCurrent ? 8 : 0)) * 1.05)
+  const limit = Number.isSafeInteger(input.modelContextLimit) && Number(input.modelContextLimit) > 0 ? Number(input.modelContextLimit) : null
   const selected: Array<{ turn: HavenTurn; recalled: string; userContent: string; assistantContent: string }> = []
   let total = fixed
   let messages = 1 + Number(Boolean(recalledCurrent))
-  for (let i = input.history.length - 1; i >= 0; i--) {
-    const turn = input.history[i]
+  for (const turn of input.history) {
     const recalled = recallBlock(turnRecall(turn))
     const userContent = turnUserContent(turn)
     const assistantContent = turnAssistantContent(turn)
     const count = Number(Boolean(turn.user_text) || turn.round_id === imageRound) + Number(Boolean(assistantContent)) + Number(Boolean(recalled))
     const tokens = Math.ceil((estimateTokens(userContent) + estimateTokens(assistantContent)
       + estimateTokens(recalled) + 16) * 1.05)
-    if (total + tokens > GPT_INPUT_BUDGET || messages + count > 1999) break
-    selected.unshift({ turn, recalled, userContent, assistantContent }); total += tokens; messages += count
+    selected.push({ turn, recalled, userContent, assistantContent }); total += tokens; messages += count
+  }
+  if ((limit !== null && total >= limit) || messages > 2000) {
+    throw new GptTransportError('context_window_full', '本窗口上下文已接近模型容量或达到消息数量限制，请换窗继续；没有裁剪或压缩历史。')
   }
   if (typeof imageRound === 'number' && !selected.some(({ turn }) => turn.round_id === imageRound)) {
     throw new GptTransportError('attachment_context_limit', '历史图片超出本轮上下文，请重新选图发送')
@@ -112,8 +114,8 @@ export function buildGptContext(input: {
     auditParts: { persona, window, background: input.rollingAppend, capability, recall: recalledCurrent, current_text: input.text, current_time: currentTime },
     context: {
     estimator: 'utf8-bytes-div-3-v1', estimate_safety_ratio: 1.05,
-    input_tokens_estimated: total, application_input_budget: GPT_INPUT_BUDGET,
-    model_context_limit: null, included_history_rounds: selected.length,
+    input_tokens_estimated: total, application_input_budget: limit,
+    model_context_limit: limit, included_history_rounds: selected.length,
     omitted_history_rounds: input.history.length - selected.length,
     context_revision: input.session.context_revision,
   } }

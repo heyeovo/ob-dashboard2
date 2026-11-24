@@ -18,6 +18,7 @@ export type GptToolNamespace = {
 }
 export type GptModelInput = {
   model: string; instructions: string; input: Array<GptInput | GptToolItem>
+  reasoning?: { effort: string }
   tools?: GptToolNamespace[]; include?: ['reasoning.encrypted_content']; tool_choice?: 'none'
 }
 export type GptResult = { usage: GptUsage | null; responseId?: string; requestId?: string; continuation?: GptToolItem[] }

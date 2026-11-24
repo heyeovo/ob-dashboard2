@@ -8,7 +8,8 @@ import type { CcMessage } from '@/app/cc/types'
 
 const f = vi.hoisted(() => ({ session: vi.fn(), history: vi.fn(), persona: vi.fn(), lookup: vi.fn(),
   patch: vi.fn(), persist: vi.fn(), begin: vi.fn(), schedule: vi.fn(), recall: vi.fn(), rolling: vi.fn(), stream: vi.fn(), control: vi.fn(),
-  attachments: vi.fn(), mcpConfig: vi.fn(), mcpRuntime: vi.fn() }))
+  attachments: vi.fn(), mcpConfig: vi.fn(), mcpRuntime: vi.fn(), capabilities: vi.fn() }))
+vi.mock('@/app/lib/gptSubscription/modelCapabilities', () => ({ getGptModelCapabilities: f.capabilities }))
 vi.mock('@/app/lib/ccMcp', () => ({ loadMcpConfig: f.mcpConfig }))
 vi.mock('@/app/lib/selfhost/mcp', () => ({ createSelfhostMcpRuntime: f.mcpRuntime }))
 vi.mock('@/app/lib/havenAttachments', () => ({ resolveAttachments: f.attachments }))
@@ -44,6 +45,7 @@ function http(body: unknown, method = 'POST') {
 }
 beforeEach(() => {
   Object.values(f).forEach(mock => mock.mockReset())
+  f.capabilities.mockResolvedValue(null)
   session = { session_id: '', persona_id: 'ombre', state_version: 0, context_revision: 2,
     local_engine_preference: 'cc', rolling_context: { strategy: 'fixed_window' }, prompt_module_overrides: {},
     recall_mode: 'on', daily_review_enabled: false, daily_review_snapshot: [], handoff_snapshot: {},
@@ -67,6 +69,20 @@ beforeEach(() => {
 afterEach(() => { resetServerDrainForTests(); vi.useRealTimers(); vi.unstubAllEnvs(); vi.unstubAllGlobals() })
 
 describe('GPT runner', () => {
+  it('forwards reasoning effort and records final-call occupancy rather than cumulative cost', async () => {
+    f.capabilities.mockResolvedValue({ slug: 'gpt-test', contextWindow: 400_000, reasoningEfforts: ['high'] })
+    f.stream.mockImplementationOnce(async (input, _signal, delta) => {
+      expect(input.reasoning).toEqual({ effort: 'high' })
+      delta('fixture')
+      return { usage: { input_tokens: 1000, output_tokens: 50, total_tokens: 1050, cached_tokens: 900, reasoning_tokens: 10 } }
+    })
+    const body = { ...request(), effort: 'high' }
+    expect(await (await startGptTurn(body, new AbortController().signal)).text()).toContain('event: done')
+    expect(f.persist.mock.calls[0][0].raw.context).toMatchObject({
+      model_context_limit: 400_000, input_tokens_actual: 1000, output_tokens_actual: 50, omitted_history_rounds: 0,
+    })
+  })
+
   it('sends one inline image, binds only the current attachment, and reloads it from history', async () => {
     const id = 'a'.repeat(32)
     const body = { ...request(), text: '', attachment_ids: [id] }

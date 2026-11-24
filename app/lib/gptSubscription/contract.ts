@@ -18,7 +18,9 @@ export type GptConnectionResponse = GptConnectionFailure | {
 export type GptConnectionsResponse = GptConnectionFailure | {
   ok: true; connections: Array<{ connection_id: string; label: string; status: GptConnectionStatus; sharing: boolean }>
 }
-export type GptModelsResponse = GptConnectionFailure | { ok: true; models: Array<{ slug: string; displayName: string }> }
+export type GptModel = { slug: string; displayName: string; contextWindow?: number; maxOutputTokens?: number;
+  reasoningEfforts?: string[]; defaultReasoningEffort?: string }
+export type GptModelsResponse = GptConnectionFailure | { ok: true; models: GptModel[] }
 export type GptConnectionRequest = { action: 'select'; connection_id: string } | { action: 'disconnect' }
 export type GptUsage = {
   input_tokens: number | null; output_tokens: number | null; total_tokens: number | null
@@ -27,6 +29,7 @@ export type GptUsage = {
 export type GptRequest = {
   session_id: string; request_id: string; persona_id: string; text: string
   attachment_ids?: string[]
+  effort?: string
   expected_last_round_id: number; model?: string; mode?: 'chat'; recall?: boolean
   include_daily_review?: boolean; handoff_snapshot?: HandoffSnapshot
 }
@@ -60,7 +63,7 @@ export function parseGptRequest(value: unknown): GptRequest {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('请求体必须是对象')
   const b = value as Record<string, unknown>
   const allowed = new Set(['session_id', 'request_id', 'persona_id', 'text', 'expected_last_round_id',
-    'model', 'mode', 'recall', 'include_daily_review', 'handoff_snapshot', 'attachment_ids'])
+    'model', 'mode', 'recall', 'include_daily_review', 'handoff_snapshot', 'attachment_ids', 'effort'])
   if (Object.keys(b).some(key => !allowed.has(key))) throw new Error('GPT 首版仅支持文字聊天')
   for (const key of ['session_id', 'persona_id']) {
     if (typeof b[key] !== 'string' || !b[key].trim() || b[key].length > 200) throw new Error(`${key} 无效`)
@@ -73,6 +76,7 @@ export function parseGptRequest(value: unknown): GptRequest {
   if (!Number.isInteger(b.expected_last_round_id) || Number(b.expected_last_round_id) < 0) throw new Error('expected_last_round_id 无效')
   if (b.mode !== undefined && b.mode !== 'chat') throw new Error('GPT 首版不支持工作模式')
   if (b.model !== undefined && (typeof b.model !== 'string' || !b.model.trim() || b.model.length > 200)) throw new Error('model 无效')
+  if (b.effort !== undefined && (typeof b.effort !== 'string' || !['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(b.effort))) throw new Error('effort 无效')
   for (const key of ['recall', 'include_daily_review']) {
     if (b[key] !== undefined && typeof b[key] !== 'boolean') throw new Error(`${key} 必须为布尔值`)
   }

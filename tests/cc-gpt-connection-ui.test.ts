@@ -27,6 +27,13 @@ function props(overrides: Partial<Props> = {}): Props {
 const render = (value: Props) => renderToStaticMarkup(createElement(CcWindowSettings, value))
 
 describe('GPT reuses the existing window settings controls', () => {
+  it('shows context fraction and remaining capacity in the existing session information panel', () => {
+    const html = render(props({ contextTokens: 80_000, contextMaxTokens: 100_000, gptContextEstimated: false }))
+    expect(html).toContain('80%')
+    expect(html).toContain('请准备换窗')
+    expect(html).toContain('不会自动裁剪或压缩历史')
+    expect(html).not.toContain('Context（估算）')
+  })
   it('adds GPT to the engine choices and uses the single existing model dropdown', () => {
     const html = render(props())
     expect(html).toContain('>cc</button>')

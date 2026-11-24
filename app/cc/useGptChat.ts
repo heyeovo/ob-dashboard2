@@ -12,7 +12,7 @@ function retryStorage(): Storage | undefined {
 }
 
 type Options = {
-  sessionId: string; personaId: string; enabled: boolean; ready: boolean; model: string; mode: string
+  sessionId: string; personaId: string; enabled: boolean; ready: boolean; model: string; effort?: string; mode: string
   messagesRef: RefObject<CcMessage[]>; currentSessionRef: RefObject<string>
   abortRef: RefObject<AbortController | null>; lastRoundIdRef: RefObject<number>
   setMessages: Dispatch<SetStateAction<CcMessage[]>>; setSending: Dispatch<SetStateAction<boolean>>
@@ -68,7 +68,7 @@ export function useGptChat(options: Options) {
         received: seq => cursors.current.set(requestId, seq),
         attention: error => {
           if (!isCurrent()) return
-          if (error.code === 'attachment_context_limit') {
+          if (['attachment_context_limit', 'context_window_full', 'context_too_large', 'unsupported_effort'].includes(error.code)) {
             const storage = retryStorage()
             if (storage) clearGptRetryDraft(storage, o.sessionId, requestId)
             update(messages => messages.filter(message => message.requestId !== requestId))
@@ -129,7 +129,7 @@ export function useGptChat(options: Options) {
     }
     const request: GptRequest = original || { session_id: o.sessionId, persona_id: o.personaId,
       request_id: newTurnRequestId(), text: text.trim(), expected_last_round_id: o.lastRoundIdRef.current,
-      model: o.model, mode: 'chat', ...o.requestContext(),
+        model: o.model, ...(o.effort ? { effort: o.effort } : {}), mode: 'chat', ...o.requestContext(),
       ...(attachments.length ? { attachment_ids: attachments.map(item => item.id) } : {}) }
     if (request.session_id !== o.sessionId || (!request.text.trim() && !request.attachment_ids?.length)) return
     if (storage) saveGptRetryDraft(storage, request)

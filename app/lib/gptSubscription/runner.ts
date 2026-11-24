@@ -16,6 +16,7 @@ import { loadRollingWindowAppend } from '../cc/windowPrompt'
 import { createTurnBroadcast, finishTurn, publishTurn, turnStream, type TurnBroadcast } from '../cc/turnBroadcast'
 import { drainRejection, trackDrainWork } from '../serverDrain'
 import { buildGptContext } from './context'
+import { getGptModelCapabilities } from './modelCapabilities'
 import { resolveAttachments } from '../havenAttachments'
 import { attachSend, detachSend, type CcSend } from '../ccChannel'
 import { buildGptAudit, gptModelBodyHash } from './audit'
@@ -223,11 +224,18 @@ async function generate(job: Job, prepared: {
       }
     }
     const namespaces = toolRuntime?.namespaces || []
+    const capabilities = await getGptModelCapabilities(prepared.model, signal)
+    const effort = request.effort ?? prepared.session.gpt_subscription_overrides?.effort ?? ''
+    if (effort && !capabilities?.reasoningEfforts?.includes(effort)) {
+      throw new GptTransportError('unsupported_effort', '当前模型未确认支持所选力度，请刷新模型列表或选择上游默认力度。')
+    }
     const assembled = buildGptContext({ ...prepared, recall: recalledText, text: request.text,
-      mcpEnabled: namespaces.length > 0, wake: Boolean(job.wake) })
+      mcpEnabled: namespaces.length > 0, wake: Boolean(job.wake),
+      modelContextLimit: capabilities?.contextWindow, toolDefinitions: namespaces })
     runtimeContext = assembled.auditParts.current_time
     context = assembled.context; send(job, 'context', context)
     let modelInput: GptModelInput = { model: prepared.model, instructions: assembled.instructions, input: assembled.input,
+      ...(effort ? { reasoning: { effort } } : {}),
       ...(namespaces.length ? { tools: namespaces, include: ['reasoning.encrypted_content'] } : {}) }
     const audit = await controlGptRequest({ action: 'prepare', request_id: request.request_id,
       session_id: request.session_id, owner: job.owner, snapshot: buildGptAudit(prepared.model, assembled, modelInput) })
@@ -239,6 +247,9 @@ async function generate(job: Job, prepared: {
       const result = await streamGpt({ ...modelInput, request_id: request.request_id, ...(step ? { step } : {}) },
         signal, showDelta)
       usage = step ? addUsage(usage, result.usage) : result.usage
+      // Cost usage sums tool steps; context occupancy describes only this model call.
+      context = { ...context, input_tokens_actual: result.usage?.input_tokens ?? null,
+        output_tokens_actual: result.usage?.output_tokens ?? null }
       responseId = result.responseId; officialRequestId = result.requestId
       if (!result.continuation) break
       if (!toolRuntime) throw new GptTransportError('tool_unavailable', '本轮没有可执行的 MCP 工具')
@@ -253,6 +264,7 @@ async function generate(job: Job, prepared: {
     }
     outcome = 'completed'
     completedAt = new Date().toISOString()
+    send(job, 'context', context)
     send(job, 'usage', { usage })
   } catch (error) {
     job.generationError = generationFailure(job, error, Boolean(prepared.image))
@@ -378,7 +390,10 @@ export async function startGptTurn(request: GptRequest, signal: AbortSignal): Pr
     const model = request.model || old?.gpt_subscription_overrides?.model || ''
     if (!model) throw gptError(request.request_id, 'model_not_configured', '请先选择 GPT 模型')
     const initialized = await patchConversationSessionState({ sessionId: request.session_id, personaId: request.persona_id,
-      localEnginePreference: GPT_ENGINE, gptSubscriptionOverrides: { model }, mode: 'chat',
+      localEnginePreference: GPT_ENGINE,
+      gptSubscriptionOverrides: { model, ...(request.effort !== undefined
+        ? { effort: request.effort } : old?.gpt_subscription_overrides?.effort
+          ? { effort: old.gpt_subscription_overrides.effort } : {}) }, mode: 'chat',
       dailyReviewEnabled: request.include_daily_review ?? old?.daily_review_enabled ?? false,
       initializeDailyReviewSnapshot: request.include_daily_review ?? old?.daily_review_enabled ?? false,
       handoffSnapshot: request.handoff_snapshot, expectedStateVersion: old?.state_version ?? 0 })
