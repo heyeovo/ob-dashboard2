@@ -120,6 +120,8 @@ production 必须配置以下六项：
 
 ### GPT 订阅聊天
 
+Haven 可按服务端试点配置，将一个指定窗口的前台上游调用改成同连接 WebSocket 全量发送；默认 HTTP，后台唤醒不命中试点。Dashboard 的 SSE、完整上下文、工具执行和严格保存语义不变，不发送 previous_response_id，不自动重试状态未知的模型或工具请求。连接、路由及新增审计证据的唯一契约见 Haven `docs/reference.md`「GPT 订阅授权与传输」；试点配置唯一维护在 Haven `ENV_VARS.md`。此处不表示试点已上线或真实缓存收益已验收。
+
 #### MCP
 
 GPT 闲聊复用 Dashboard 的 MCP 管理和窗口 MCP 设置。配置中的 HTTP、SSE、stdio 服务、发送图片和言之文件内置 MCP 走同一执行链，按服务、子工具及窗口开关过滤，沿用自动允许、每次询问和拒绝。执行前重新读取窗口和工具权限。MCP 服务连接或权限失败由现有 Tools 区域显示。房间和主动唤醒由各自接入处理。
