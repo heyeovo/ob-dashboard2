@@ -1,8 +1,27 @@
 # SIWC WebSocket 全量发送：实施方案与交接
 
-更新：2026-11-30，香港时间。状态：Haven 核心实现已落盘，Brain 启动失败已定位并修复测试等待分支，代理测试文件全部通过；本地 Ubuntu WSL 的 Linux 权限及必要模拟跨进程验收亦已通过。用户已明确授权本轮commit+普通push，Haven已推送`68dedc9f0d8911a9d5481ac4bdf2058480080b3f`，Dashboard的WS文档随本次提交推送（以Git远端为准）。剩余为另行授权后的部署及真实单窗试点。未部署、未改线上配置或聊天数据。下方原方案以本节最新执行状态为准。
+更新：2026-11-30，香港时间。用户已明确改为所有GPT窗口及主动唤醒统一使用WS，撤销旧单窗试点限制。本节为当前事实源，下面历史中的单窗名单、后台固定HTTP、要求关闭唤醒及真实试点前置安排不再作为执行要求。
+
+## 当前执行状态：统一WS已推main，待发布健康确认
+
+- 用户已回复「改掉」确认：删除单窗名单及相关启动校验、删除后台HTTP分流，默认`websocket_full`；保留可选`http`手动回退。所有窗口与主动唤醒统一复用现有WS发送路径，同profile/session/persona的前台和唤醒复用同一worker，不同身份保持隔离。旧`OMBRE_GPT_WS_SESSION_ALLOWLIST`不再读取；正常使用无需新增环境变量，不要求关闭主动唤醒。
+- 本轮生产逻辑只改Haven `gpt_ws_workers.py`，对应`tests/test_gpt_websocket.py`调整默认传输、全窗口/唤醒路由与同连接审计复用断言。正常认证、取消、不重复生成/工具、发送前保存确认、连接池与回收均保留；不做增量续接、GPT-6.2 instructions、UI或聊天数据改动。
+- 最小定向检查：`tests/test_gpt_websocket.py`、`tests/test_gpt_subscription.py`、`tests/test_gpt_context_audit.py`共50项及46个子用例通过（3.32秒）。无真实模型调用，未重跑付费实验或整套验收。Node发送层未修改，不重复此前Linux验收。
+- 已同步Haven ENV_VARS/README/reference及Dashboard reference/architecture。另保留用户此前要求修正的两端旧部署说明，不覆盖实验交接及其索引行。
+- 用户本轮明确回复「推」，授权提交并推两端main，触发现行自动部署。统一WS的Haven提交`9cb63507698c8087ee99624bd87dec95b1933a78`已普通快进推到main并核对远端；相关Dashboard文档随本次提交推送，以Git为准。发布最终版本与健康待确认，不能把推送成功当成已上线。旧单窗版本为Haven `68dedc9`、Dashboard文档`57f1eb2`。
+- 下一步：跟进本次自动发布，确认目标版本与健康后主动告知用户正常使用入口；不要求用户继续配置窗口名单或关闭主动唤醒，不机械追加大批测试。提交只包含本任务代码、测试及文档，旧实验文档/索引保留未提交。若线上仍显式配置`OMBRE_GPT_TRANSPORT=http`才需移除该覆盖；用户此前提供的environment中没有此项。真实模型调用仍需用户明确授权。
+- 验收边界：正常聊天和主动唤醒都走WS，同窗跨轮复用，不同窗口隔离，停止/失败不重复执行；HTTP仅手动回退。不要重新引入profile/session必填名单或单窗试点门槛。
+
+## 历史记录与原方案（已被上方统一WS决定取代，不再按单窗限制执行）
 
 ## 最新执行状态：实现已落盘，待验收
+
+### 追加状态：已推main，自动发布已触发
+
+- 用户明确纠正本次推送应按原有推main自动部署流程执行。两仓main已普通快进推送并核对远端：Haven `68dedc9f0d8911a9d5481ac4bdf2058480080b3f`，Dashboard `57f1eb2d71dfddf78d89a6fdfa87a1c298a14356`。未混入旧实验或后来修改的部署文档。
+- Haven Actions run `46292234635`：test与deploy-haven均success；Coolify返回服务启动消息，尚未确认Brain/Gateway最终健康，不能称已上线验收完成。
+- 用户提供的线上Gateway environment尚无WS两变量；既有密钥挂载为`/srv/ob-secrets/haven-gpt.key:/run/secrets/haven-gpt-key:ro`。只读health确认profile为`main_profile`，用户指定session为`ob2-20261129-a0b5wx`，主动唤醒未开启。待用户加入WS配置并按原流程重启，确认健康后另行确认真实请求预算；未开始真实模型测试。
+- 用户确认现行操作为推main自动部署，不再要求其检查或手动更新SHA变量。相关部署说明已在本地修正，尚未提交；旧实验文档及其索引行仍未提交。以下原执行状态中的“未提交/未推送”以本追加状态为准。
 
 - 用户本窗口明确回复「那就推吧」，授权此前列明的两仓commit+普通push。Haven分支`fix/siwc-websocket-full`已推送`68dedc9f0d8911a9d5481ac4bdf2058480080b3f`并核对远端SHA。Dashboard沿用`fix/gpt-cache-settings-audit`，仅提交WS正式文档与本交接/对应索引行，无前端代码改动。旧实验交接及其索引行继续保留为本地未提交修改，不混入本次提交。
 - 实际实现范围仅 Haven：新增 `gpt_ws_workers.py`、`integrations/gpt_subscription/websocket.mjs`；改 service/helper 持续命令、可信准入分流及审计扩展。vendor 仅增加正常认证后的进程内传输适配点和复用白名单解析函数。前端无需修改：原 body_hash 保留规范模型请求表示，新增版本化 WS wire_hash/socket_id，门禁仍是持久化确认后再发送。

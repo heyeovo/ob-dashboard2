@@ -120,7 +120,7 @@ production 必须配置以下六项：
 
 ### GPT 订阅聊天
 
-Haven 可按服务端试点配置，将一个指定窗口的前台上游调用改成同连接 WebSocket 全量发送；默认 HTTP，后台唤醒不命中试点。Dashboard 的 SSE、完整上下文、工具执行和严格保存语义不变，不发送 previous_response_id，不自动重试状态未知的模型或工具请求。连接、路由及新增审计证据的唯一契约见 Haven `docs/reference.md`「GPT 订阅授权与传输」；试点配置唯一维护在 Haven `ENV_VARS.md`。此处不表示试点已上线或真实缓存收益已验收。
+Haven默认将所有GPT聊天窗口和主动唤醒的上游调用统一使用WebSocket全量发送，无需配置窗口名单或关闭主动唤醒。Dashboard的SSE、完整上下文、工具执行和严格保存语义不变，不发送previous_response_id，不自动重试状态未知的模型或工具请求。连接、可信窗口隔离及审计证据的唯一契约见Haven `docs/reference.md`「GPT订阅授权与传输」；可选HTTP手动回退配置唯一维护在Haven `ENV_VARS.md`。默认行为随新版部署生效，不代表真实缓存收益已验收。
 
 #### MCP
 

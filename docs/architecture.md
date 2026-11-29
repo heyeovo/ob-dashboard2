@@ -254,7 +254,7 @@ GPT 使用独立的 `gptSubscription/runner.ts`，复用 Haven 的上下文读�
 
 ### GPT 上下文审计
 
-Haven 的可选 WS 全量试点复用现有 prepare/snapshot；body_hash 保持规范模型请求表示，另加带版本的 transport_evidence 记录真正 WS response.create 载荷摘要和匿名连接 ID。两个摘要不可混称。WS 的私有请求事件同样等待数据库确认再发送，原 HTTP 与历史记录兼容；具体字段、连接管理和失效语义唯一维护在 Haven reference「GPT 订阅授权与传输」。前端 runner/transport 不新增上游连接状态。
+Haven默认供所有GPT窗口及主动唤醒共用的WS全量传输复用现有prepare/snapshot；body_hash 保持规范模型请求表示，另加带版本的 transport_evidence 记录真正 WS response.create 载荷摘要和匿名连接 ID。两个摘要不可混称。WS 的私有请求事件同样等待数据库确认再发送，原 HTTP 与历史记录兼容；具体字段、连接管理和失效语义唯一维护在 Haven reference「GPT 订阅授权与传输」。前端 runner/transport 不新增上游连接状态。
 
 新请求在原 snapshot 中增加可选 `request_settings`，把实际首段请求的工具定义、推理设置、缓存设置和其余选项分开计算摘要，格式及分组白名单见 Haven reference「GPT 发送前上下文证据」。现有两轮比较同时报告文字前缀与请求设置差异；任一轮缺少设置摘要时明确显示“请求设置未记录，无法比较”，不推断一致。比较结果只定位应用发送的差异，不将设置变化直接认定为缓存未命中的原因。发布须先部署兼容该可选字段的 Haven，再部署 Dashboard；已有审计不回填。此补充不改变模型请求、工具顺序或缓存策略，不额外调用模型。
 
