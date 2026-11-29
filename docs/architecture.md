@@ -254,7 +254,9 @@ GPT 使用独立的 `gptSubscription/runner.ts`，复用 Haven 的上下文读�
 
 ### GPT 上下文审计
 
-`context.ts` 在保留原拼接、时间和历史裁剪逻辑的同时，返回指纹所需的分段来源；`audit.ts` 对实际组装结果生成 SHA-256 元数据。runner 在调用传输前通过 Haven `prepare` 持久保存；失败或无法确认时不调用模型。这里的 body_hash 覆盖最终 SDK 请求对象的 model/instructions/input/store/stream，按对象键排序、数组原序进行 UTF-8 JSON 序列化；它不是原始 HTTP 字节抓包。`gpt_request_fingerprint` 仍只用于原发送参数幂等，不能代替 body_hash。
+新请求在原 snapshot 中增加可选 `request_settings`，把实际首段请求的工具定义、推理设置、缓存设置和其余选项分开计算摘要，格式及分组白名单见 Haven reference「GPT 发送前上下文证据」。现有两轮比较同时报告文字前缀与请求设置差异；任一轮缺少设置摘要时明确显示“请求设置未记录，无法比较”，不推断一致。比较结果只定位应用发送的差异，不将设置变化直接认定为缓存未命中的原因。发布须先部署兼容该可选字段的 Haven，再部署 Dashboard；已有审计不回填。此补充不改变模型请求、工具顺序或缓存策略，不额外调用模型。
+
+`context.ts` 在保留原拼接、时间和历史裁剪逻辑的同时，返回指纹所需的分段来源；`audit.ts` 对实际组装结果生成 SHA-256 元数据。runner 在调用传输前通过 Haven `prepare` 持久保存；失败或无法确认时不调用模型。这里的 body_hash 覆盖最终 SDK 请求对象的 model/instructions/input/store/stream 及实际携带的 tools/reasoning 等选项，按对象键排序、数组原序进行 UTF-8 JSON 序列化；它不是原始 HTTP 字节抓包。`gpt_request_fingerprint` 仍只用于原发送参数幂等，不能代替 body_hash。
 
 Haven 在最终 SDK 调用处校验 body_hash，并通过私有管道等待数据库确认后才发 HTTP 请求。准备、开始发送、上游回执和终态分别记录，崩溃或断线缺少回执时不推断送达。Haven 持久化格式、隔离、迁移和删除边界唯一维护在 Haven reference。Dashboard 不把审计信息加入模型 input，也不在 raw_json 重复保存审计副本；保存重试不重新生成指纹或再次请求模型。
 

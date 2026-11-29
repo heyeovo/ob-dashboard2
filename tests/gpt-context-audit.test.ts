@@ -7,6 +7,7 @@ import GptContextAudit from '@/app/workbench/GptContextAudit'
 import { buildGptContext } from '@/app/lib/gptSubscription/context'
 import type { HavenTurn, HavenConversationSession } from '@/app/lib/havenTurns'
 import type { HavenPersona } from '@/app/lib/havenPersonas'
+import type { GptModelInput } from '@/app/lib/gptSubscription/transport'
 
 const f = vi.hoisted(() => ({ turns: vi.fn(), gateway: vi.fn() }))
 vi.mock('@/app/lib/havenTurns', () => ({ listTurns: f.turns }))
@@ -68,6 +69,52 @@ describe('GPT context evidence', () => {
     const input = assembled(); input.instructions += '新背景'; input.auditParts.background = '新背景'
     expect(compareGptAudits(first, buildGptAudit('test-model', input))).toContain('背景')
     expect(first.context.context_revision).toBe(0)
+  })
+  it('separates request settings from growing messages and identifies each changed setting', () => {
+    const input = assembled()
+    const payload: GptModelInput = { model: 'test-model', instructions: input.instructions, input: input.input,
+      reasoning: { effort: 'low' }, tools: [{ type: 'namespace', name: 'private_namespace', description: 'private_description', tools: [
+        { type: 'function', name: 'first', description: 'private_tool_description', parameters: { type: 'object' }, strict: false },
+        { type: 'function', name: 'second', description: '', parameters: { type: 'object' }, strict: false },
+      ] }] }
+    const before = buildGptAudit(payload.model, input, payload)
+    const longer = { ...payload, input: [...payload.input, { role: 'user' as const, content: 'next private message' }] }
+    expect(buildGptAudit(payload.model, input, longer).request_settings).toEqual(before.request_settings)
+    expect(compareGptAudits(before, buildGptAudit(payload.model, input, longer))).toContain('工具定义、推理设置、缓存设置及其他请求选项一致')
+    const cachePayload = { ...payload, prompt_cache_key: 'private_cache_key' }
+    const cases: Array<['tools' | 'reasoning' | 'cache' | 'other', string, GptModelInput]> = [
+      ['tools', '工具定义', { ...payload, tools: [{ ...payload.tools![0], tools: [...payload.tools![0].tools].reverse() }] }],
+      ['tools', '工具定义', { ...payload, tools: [{ ...payload.tools![0], description: 'changed description' }] }],
+      ['reasoning', '推理设置', { ...payload, reasoning: { effort: 'high' } }],
+      ['cache', '缓存设置', cachePayload],
+      ['other', '其他请求选项', { ...payload, tool_choice: 'none' as const }],
+    ]
+    for (const [key, label, changed] of cases) {
+      const after = buildGptAudit(payload.model, input, changed)
+      expect(after.request_settings![key]).not.toEqual(before.request_settings![key])
+      expect(compareGptAudits(before, after)).toContain(`请求设置变化：${label}`)
+      expect(JSON.stringify(after)).not.toMatch(/private_namespace|private_description|private_tool_description|private_cache_key|changed description/)
+    }
+    const changedSchema = structuredClone(payload)
+    changedSchema.tools![0].tools[0].parameters = { properties: { secret: { type: 'string' } }, type: 'object' }
+    const reorderedSchema = structuredClone(changedSchema)
+    reorderedSchema.tools![0].tools[0].parameters = { type: 'object', properties: { secret: { type: 'string' } } }
+    expect(buildGptAudit(payload.model, input, changedSchema).request_settings!.tools).not.toEqual(before.request_settings!.tools)
+    expect(buildGptAudit(payload.model, input, changedSchema).request_settings)
+      .toEqual(buildGptAudit(payload.model, input, reorderedSchema).request_settings)
+  })
+  it('preserves omitted settings and reports old records as unknown instead of unchanged', () => {
+    const input = assembled()
+    const before = buildGptAudit('test-model', input)
+    const explicit = buildGptAudit('test-model', input, { model: 'test-model', instructions: input.instructions, input: input.input, tools: [] })
+    expect(explicit.request_settings!.tools).not.toEqual(before.request_settings!.tools)
+    const old = structuredClone(before); delete old.request_settings
+    expect(compareGptAudits(old, before)).toContain('请求设置未记录，无法比较')
+    expect(compareGptAudits(before, old)).toContain('请求设置未记录，无法比较')
+    expect(compareGptAudits(old, old)).toContain('请求设置未记录，无法比较')
+    expect(compareGptAudits(old, before)).toContain('前 1 条消息一致')
+    const changes = structuredClone(explicit); changes.instructions.hash = 'e'.repeat(64)
+    expect(compareGptAudits(before, changes)).toContain('请求设置变化：工具定义')
   })
   it('reads actual old usage, joins durable evidence, and never returns private turn bodies', async () => {
     const evidence = { request_id: 'r', session_id: 's', prepared_at: '2026-11-16T00:00:00Z', snapshot: buildGptAudit('test-model', assembled()) }

@@ -184,6 +184,6 @@ GPT 的 instructions 只放人设、窗口背景与固定能力说明；本轮�
 
 上下文与保存实现细节见 `docs/architecture.md`「GPT 文字 runner」；Gateway 授权、传输、登记与后端持久层事实见 Haven `docs/reference.md`。UI 发送/停止/恢复必须实现上表的 SSE 与 JSON 两种响应，不能只解析一种。
 
-GPT 上下文审计复用 `GET /api/cc-context-audit?session_id=…` 与现有面板。窗口偏好为 GPT 或显式 `engine=gpt_subscription` 时返回独立 GPT 投影，不走 CC transcript、工具或当前背景重建；返回连续轮次的真实 usage、估算 context 和发送前指纹，旧数据缺证据保留 null。`before_cursor` 与 `before_turn_id` 分别翻页审计记录和历史轮次（0 表示对应列表已读完）；接口返回 `before_cursor/before_turn_id/has_more_turns`，并精确补查当前页轮次的审计记录，避免失败请求挤占分页后把已有证据误报为未记录。`records_error` 明确区分读取失败与旧数据未记录。模型容量仅采用目录已验证值，缺失保持未知；缓存 token 是输入子集，不制造缓存写入或账号剩余额度。完整比较语义见 architecture「GPT 上下文审计」。
+GPT 上下文审计复用 `GET /api/cc-context-audit?session_id=…` 与现有面板。窗口偏好为 GPT 或显式 `engine=gpt_subscription` 时返回独立 GPT 投影，不走 CC transcript、工具或当前背景重建；返回连续轮次的真实 usage、估算 context 和发送前指纹，旧数据缺证据保留 null。新记录另带可选请求设置摘要，现有两轮对比同时报告设置差异，缺失时标明无法比较。`before_cursor` 与 `before_turn_id` 分别翻页审计记录和历史轮次（0 表示对应列表已读完）；接口返回 `before_cursor/before_turn_id/has_more_turns`，并精确补查当前页轮次的审计记录，避免失败请求挤占分页后把已有证据误报为未记录。`records_error` 明确区分读取失败与旧数据未记录。模型容量仅采用目录已验证值，缺失保持未知；缓存 token 是输入子集，不制造缓存写入或账号剩余额度。完整比较语义见 architecture「GPT 上下文审计」。
 
 GPT 模型目录透传有效的 `contextWindow/maxOutputTokens/reasoningEfforts/defaultReasoningEffort`；不根据模型名推断容量或力度。窗口和顶部快捷入口可保存 GPT 力度至 Haven JSON 设置，普通发送、后台请求及换窗沿用所选力度，真正发送 `reasoning.effort`，上游未提供支持项时只保留默认选择。会话信息使用真实占用优先、缺失才显示估算，模型切换后等待新调用确认，不借用旧模型占比。
