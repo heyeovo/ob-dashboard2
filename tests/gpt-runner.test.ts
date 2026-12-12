@@ -194,7 +194,7 @@ describe('GPT runner', () => {
     expect(execute).toHaveBeenCalledTimes(1)
   })
 
-  it('keeps the current image when continuing an MCP tool request', async () => {
+  it.each(['gpt-test', 'gpt-6.2-sol'])('keeps the current image and prefix across a %s tool request', async model => {
     const { execute } = mockTools()
     const imageId = 'a'.repeat(32)
     f.attachments.mockResolvedValue([{ id: imageId, kind: 'image', mime_type: 'image/png', base64: 'aW1hZ2U=' }])
@@ -204,8 +204,18 @@ describe('GPT runner', () => {
       delta('finished')
       return { usage: null }
     })
-    const response = await POST(http({ ...request(), attachment_ids: [imageId] }))
+    const response = await POST(http({ ...request(), model, attachment_ids: [imageId] }))
     expect(await response.text()).toContain('finished')
+    const [first, next] = f.stream.mock.calls.map(([input]) => input as GptModelInput)
+    expect(next.input.slice(0, first.input.length)).toEqual(first.input)
+    expect(next.instructions).toBe(first.instructions)
+    if (model === 'gpt-6.2-sol') {
+      expect(first.input[0]).toMatchObject({ role: 'developer', content: expect.stringContaining('人设') })
+      expect(first.instructions).not.toContain('人设')
+      expect(JSON.stringify(next.input).match(/人设/g)).toHaveLength(1)
+    } else {
+      expect(first.instructions).toContain('人设')
+    }
     expect(execute).toHaveBeenCalledOnce()
     expect(f.persist.mock.calls[0][0].attachmentIds).toEqual([imageId])
   })

@@ -5,6 +5,10 @@ import { EFFORT_OPTIONS, modelsFor, prettyModelName } from './upstream'
 import type { CcChatScope } from './CcChatScope'
 import { useChatDisplayPreferences } from '@/app/lib/chatDisplayPreferences'
 
+function formatEffort(id: string) {
+  return id === 'xhigh' ? 'XHigh' : id.charAt(0).toUpperCase() + id.slice(1)
+}
+
 export default function CcTopbar({ scope }: { scope: CcChatScope }) {
   const { chat, people, selectMode, stopSelecting, selectedMessageIds, setMobileView,
     setActiveHistorical, setPersonaRailOpen, setWinSetOpen, setHistoryDateOpen } = scope
@@ -23,17 +27,18 @@ export default function CcTopbar({ scope }: { scope: CcChatScope }) {
   }, [quickOpen])
   const selfhost = chat.effectiveEngine === 'selfhost'
   const gpt = chat.effectiveEngine === 'gpt_subscription'
-  const mode = gpt ? 'GPT' : selfhost ? '自建' : chat.mode === 'work' ? 'WORK' : 'CHAT'
+  const mode = selfhost ? '自建' : chat.mode === 'work' ? 'WORK' : 'CHAT'
   const channel = chat.pick.kind === 'subscription' ? 'Pro' : shownProvider || 'API'
   const model = prettyModelName(gpt ? chat.gptModel : chat.pick.model || shownModel || '')
   const gptModels = chat.gptAccount?.models?.ok ? chat.gptAccount.models.models : []
   const gptCapabilities = gptModels.find(item => item.slug === chat.gptModel)
   const effort = gpt ? chat.gptEffort || gptCapabilities?.defaultReasoningEffort || '' : chat.pick.effort
-  const effortLabel = effort === 'xhigh' ? 'XHigh' : effort ? effort[0].toUpperCase() + effort.slice(1) : ''
+  const effortLabel = formatEffort(effort || '')
   const models = modelsFor(chat.upstream, chat.pick.kind, chat.pick.providerId)
   const selectableModels = gpt ? gptModels.map(item => item.slug) : models
-  const effortOptions = gpt ? [{ id: '', label: '上游默认' }, ...(gptCapabilities?.reasoningEfforts || [])
-    .map(id => ({ id, label: id === 'xhigh' ? 'XHigh' : id[0].toUpperCase() + id.slice(1) }))] : EFFORT_OPTIONS
+  const effortOptions = gpt
+    ? ['', ...(gptCapabilities?.reasoningEfforts || []).filter(Boolean)]
+    : EFFORT_OPTIONS.map(option => option.id)
   return (
     <>
       <div className="cc-topbar flex min-w-0 items-center gap-2 px-3 py-2 md:gap-3 md:px-4">
@@ -83,11 +88,11 @@ export default function CcTopbar({ scope }: { scope: CcChatScope }) {
                 ))}
                 <div className="px-2.5 pb-1 pt-2.5 text-3xs uppercase tracking-[var(--label-tracking)] text-[var(--color-text-disabled)]">Effort</div>
                 <div className="flex flex-wrap gap-1.5 px-2 pb-2">
-                  {effortOptions.map(option => (
-                    <button key={option.id} type="button" disabled={gpt && (chat.gptModelSaving || chat.sending || !chat.gptAccount.ready)}
-                      onClick={() => gpt ? void chat.saveGptModel(chat.gptModel, option.id) : void chat.applyPick({ effort: option.id as typeof chat.pick.effort })}
-                      className={`rounded-full border px-2 py-1 text-meta ${(gpt ? chat.gptEffort : chat.pick.effort) === option.id ? 'border-[var(--color-primary)] bg-[var(--color-primary-soft)] text-[var(--color-primary)]' : 'border-[var(--color-border)] text-[var(--color-text-secondary)]'}`}>
-                      {option.id === 'xhigh' ? 'XHigh' : option.id[0].toUpperCase() + option.id.slice(1)}
+                  {effortOptions.map(id => (
+                    <button key={id} type="button" disabled={gpt && (chat.gptModelSaving || chat.sending || !chat.gptAccount.ready)}
+                      onClick={() => gpt ? void chat.saveGptModel(chat.gptModel, id) : void chat.applyPick({ effort: id as typeof chat.pick.effort })}
+                      className={`rounded-full border px-2 py-1 text-meta ${(gpt ? chat.gptEffort : chat.pick.effort) === id ? 'border-[var(--color-primary)] bg-[var(--color-primary-soft)] text-[var(--color-primary)]' : 'border-[var(--color-border)] text-[var(--color-text-secondary)]'}`}>
+                      {id ? formatEffort(id) : '上游默认'}
                     </button>
                   ))}
                 </div>

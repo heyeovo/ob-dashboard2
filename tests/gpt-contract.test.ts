@@ -75,6 +75,41 @@ describe('GPT context projection', () => {
     rolling_context: { strategy: 'fixed_window' }, daily_review_enabled: true,
     daily_review_snapshot: [{ review_date: '2026-11-14', content: '昨天回顾' }], handoff_snapshot: {} } as unknown as HavenConversationSession
   const persona = { base_prompt: '我是言之', purpose: '陪伴', memory_entries: ['小羊的固定事实'], prompt_modules: [] } as unknown as HavenPersona
+  const base = { persona, session, history: [], rollingAppend: '', recall: '', text: '新问题', now: new Date('2026-11-16T01:00:00Z') }
+
+  it.each(['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.3-astra', 'gpt-6.10-sol', 'gpt-7-sol'])(
+    'moves the complete window into a single leading developer message for %s', model => {
+      const legacy = buildGptContext(base)
+      const current = buildGptContext({ ...base, model })
+      expect(current.input).toEqual([{ role: 'developer', content: legacy.auditParts.window }, ...legacy.input])
+      expect(current.instructions).toBe(legacy.auditParts.capability)
+      expect(current.sourceRounds).toEqual([null, null])
+    },
+  )
+
+  it.each(['gpt-5.6-sol', 'gpt-6.1-sol', 'gpt-6-preview', 'other-6.2-sol'])(
+    'keeps the legacy request unchanged for %s', model => {
+      expect(buildGptContext({ ...base, model })).toEqual(buildGptContext(base))
+    },
+  )
+
+  it('keeps rolling background stable across image, tool and wake capabilities and counts it toward capacity', () => {
+    const input = { ...base, model: 'gpt-6.2-sol', rollingAppend: '固定背景'.repeat(1000),
+      session: { ...session, rolling_context: { ...session.rolling_context, strategy: 'daily_rolling' as const } } }
+    const chat = buildGptContext(input)
+    const image = buildGptContext({ ...input, mcpEnabled: true, image: { roundId: null, url: 'data:image/png;base64,AAAA' } })
+    const wake = buildGptContext({ ...input, wake: true })
+    expect(chat.input[0].content).toContain(input.rollingAppend)
+    expect(image.input[0]).toEqual(chat.input[0])
+    expect(wake.input[0]).toEqual(chat.input[0])
+    expect(image.instructions).toContain('图片')
+    expect(image.instructions).toContain('MCP')
+    expect(image.input.at(-1)).toMatchObject({ role: 'user', content: [{ type: 'input_text' }, { type: 'input_image' }] })
+    expect(wake.instructions).toContain('主动唤醒')
+    expect(wake.input.at(-1)).toMatchObject({ role: 'developer', content: expect.stringContaining(base.text) })
+    expect(() => buildGptContext({ ...input, modelContextLimit: 2000 })).toThrow('请换窗继续')
+  })
+
   it('injects persona, reviews, recall, history and timestamp without native tools or thinking', () => {
     const history = [{ user_text: '先前问题', assistant_text: '先前回答', source: 'cc',
       raw_json: JSON.stringify({ thinking: '秘密过程', tools: ['不转换'], recall: { additional_context: '先前召回' } }) }] as HavenTurn[]
@@ -138,6 +173,9 @@ describe('GPT context projection', () => {
     expect(result.sourceRounds).toHaveLength(result.input.length)
     expect(result.sourceRounds[0]).toBe(1)
     expect(result.sourceRounds.slice(-2)).toEqual([null, null])
+    const modern = { ...base, model: 'gpt-6.2-astra', history }
+    expect(buildGptContext(modern).input).toHaveLength(2000)
+    expect(() => buildGptContext({ ...modern, recall: '本轮召回' })).toThrow('没有裁剪或压缩历史')
     expect(() => buildGptContext({ persona, session, history: [...history, history[0]], rollingAppend: '',
       recall: '本轮召回', text: '新问题' })).toThrow('没有裁剪或压缩历史')
   })

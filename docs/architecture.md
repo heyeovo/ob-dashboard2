@@ -252,7 +252,9 @@ GPT 使用独立的 `gptSubscription/runner.ts`，复用 Haven 的上下文读�
 
 预检先按 request_id 查已保存轮次，校验 GPT 来源、窗口、协作者与规范请求摘要，再读窗口、人设和完整历史，检查 last_round_id 和删除状态。服务端先 CAS 保存本窗口 GPT 选择及日回顾/handoff 首次快照，再加载滚动上下文；两项准备成功并确认未取消后，才向 Haven 原子登记请求并交给生成任务。登记保存请求摘要、状态及无正文的发送前审计记录，正文仍唯一保存于现有 conversation_turns；已登记标识无论超时或重启都不能自动再次调用模型。实际 Gateway 状态表与登记机制以 Haven reference 为准。
 
-固定窗口复用 composeWindowPersonaAppend 的 handoff/日回顾及 session 静态背景；滚动窗口复用 loadRollingWindowAppend 的 raw/review/omit 日期、revision 冻结钉选桶、所选日记及其他既有长期层，通过 includeRooms:false 关闭房间读取和注入（旧调用缺省仍开启）。当前召回使用已有排除集合和冻结钉选 ID，历史召回从 raw_json.recall.additional_context 重放。instructions 仅含人设/窗口背景和固定能力说明；当前召回作为独立 developer 消息放在全部历史之后、当前 user 消息之前，恢复历史时保留其原轮次位置。当前文字追加北京时间，历史正文、GPT 工具记录和附件的投影规则见 [reference「GPT 订阅聊天」](reference.md#gpt-订阅聊天)。人设、固定事实与模块开关沿用 Haven。
+固定窗口复用 composeWindowPersonaAppend 的 handoff/日回顾及 session 静态背景；滚动窗口复用 loadRollingWindowAppend 的 raw/review/omit 日期、revision 冻结钉选桶、所选日记及其他既有长期层，通过 includeRooms:false 关闭房间读取和注入（旧调用缺省仍开启）。当前召回使用已有排除集合和冻结钉选 ID，历史召回从 raw_json.recall.additional_context 重放。当前召回作为独立 developer 消息放在全部历史之后、当前 user 消息之前，恢复历史时保留其原轮次位置。当前文字追加北京时间，历史正文、GPT 工具记录和附件的投影规则见 [reference「GPT 订阅聊天」](reference.md#gpt-订阅聊天)。人设、固定事实与模块开关沿用 Haven。
+
+GPT-6.2 起，Responses API 将顶层 `instructions` 排在 `input` 之后，每次都按未缓存输入处理（[官方缓存说明](https://developers.openai.com/api/docs/guides/prompt-caching)）。前台和主动唤醒共用 `buildGptContext`，把 `composeWindowPersonaAppend` 的结果放在历史之前，作为第一条 `developer` 消息。图片、工具可用性或唤醒要求等当轮说明留在顶层。工具续接直接在原输入末尾追加调用和结果。首条背景参与输入估算和 2000 条消息限制，审计来源轮次为 null，不计入聊天历史轮数。背景或工具配置变化可能缩短可复用的前缀，实际命中量以返回的 `cached_tokens` 为准。
 
 应用以 UTF-8 bytes / 3 加 5% 余量估算输入（包含当前工具定义），完整保留所选历史并按原顺序追加，不再使用固定 120k 预算或自动裁剪早期轮次。容量仅取当前账号模型目录中有效的 contextWindow，未取得时保持未知；达到已知容量或 Gateway 的 2000 条消息/4 MiB 传输限制时明确提示换窗，不自动压缩或移动历史起点。容量包含输入与输出，界面在 80%/90% 提醒准备/及时换窗。工具步骤的累计 usage 只用于消耗统计；窗口占用单独记录最后一次模型调用的真实输入与输出，缓存 token 不扣除。只收到官方 completed 才记 completed；EOF、取消、额度或认证失败都保存为 cancelled/failed 和实际已收到的正文，usage 缺失为 null。
 

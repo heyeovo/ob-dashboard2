@@ -46,10 +46,22 @@ function turnAssistantContent(turn: HavenTurn): string {
   ].filter(Boolean).join('\n\n')
 }
 
+// GPT-6.2+ appends top-level instructions after the cacheable input.
+// Keep unversioned aliases and older models on the original request layout.
+function usesTurnScopedInstructions(model = '') {
+  const version = /^gpt-([1-9]\d*)(?:\.(0|[1-9]\d*))?(?:-[a-z0-9]+)*$/i.exec(model)
+  if (!version) return false
+  const major = Number(version[1])
+  const minor = Number(version[2] ?? 0)
+  return Number.isSafeInteger(major) && Number.isSafeInteger(minor)
+    && (major > 6 || (major === 6 && minor >= 2))
+}
+
 export function buildGptContext(input: {
   persona: HavenPersona; session: HavenConversationSession; history: HavenTurn[]
   rollingAppend: string; recall: string; text: string; now?: Date; mcpEnabled?: boolean; wake?: boolean
   image?: { url: string; roundId: number | null }
+  model?: string
   modelContextLimit?: number | null
   toolDefinitions?: unknown
 }) {
@@ -70,16 +82,17 @@ export function buildGptContext(input: {
         { type: 'input_image', image_url: input.image.url, detail: 'auto' }]
       : text
   const recalledCurrent = recallBlock(input.recall)
-  const instructions = [window, capability].filter(Boolean).join('\n\n')
+  const developerWindow = usesTurnScopedInstructions(input.model) ? window : ''
+  const instructions = developerWindow ? capability : [window, capability].filter(Boolean).join('\n\n')
   const currentTime = beijingRuntimeContext(input.now)
   const current = `${input.text}\n\n${currentTime}`
-  const fixed = Math.ceil((estimateTokens(instructions) + estimateTokens(current)
+  const fixed = Math.ceil((estimateTokens(instructions) + estimateTokens(developerWindow) + estimateTokens(current)
     + estimateTokens(recalledCurrent) + estimateTokens(input.toolDefinitions ? JSON.stringify(input.toolDefinitions) : '')
-    + 16 + (recalledCurrent ? 8 : 0)) * 1.05)
+    + 16 + (developerWindow ? 8 : 0) + (recalledCurrent ? 8 : 0)) * 1.05)
   const limit = Number.isSafeInteger(input.modelContextLimit) && Number(input.modelContextLimit) > 0 ? Number(input.modelContextLimit) : null
   const selected: Array<{ turn: HavenTurn; recalled: string; userContent: string; assistantContent: string }> = []
   let total = fixed
-  let messages = 1 + Number(Boolean(recalledCurrent))
+  let messages = 1 + Number(Boolean(developerWindow)) + Number(Boolean(recalledCurrent))
   for (const turn of input.history) {
     const recalled = recallBlock(turnRecall(turn))
     const userContent = turnUserContent(turn)
@@ -97,6 +110,10 @@ export function buildGptContext(input: {
   }
   const history: GptInput[] = []
   const sourceRounds: Array<number | null> = []
+  if (developerWindow) {
+    history.push({ role: 'developer', content: developerWindow })
+    sourceRounds.push(null)
+  }
   for (const { turn, recalled, userContent, assistantContent } of selected) {
     if (recalled) history.push({ role: 'developer', content: recalled })
     if (turn.user_text || turn.round_id === imageRound) history.push({ role: 'user', content: userContentWithImage(userContent, turn.round_id) })
