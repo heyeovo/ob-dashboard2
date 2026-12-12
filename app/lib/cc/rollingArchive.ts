@@ -45,8 +45,13 @@ function archiveEligibleEntries(entries: SessionStoreEntry[]): SessionStoreEntry
 /** null means missing; [] is an initialized archive for a new, empty window. */
 export async function readRollingArchive(key: ArchiveKey, options: ArchiveIO = {}): Promise<SessionStoreEntry[] | null> {
   try {
-    return (await readFile(/*turbopackIgnore: true*/ archiveFile(key, options), 'utf8'))
+    const entries = (await readFile(/*turbopackIgnore: true*/ archiveFile(key, options), 'utf8'))
       .split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line) as SessionStoreEntry)
+    // Retain divergent pre-switch history on disk, outside the active branch.
+    const start = entries.findLastIndex(entry => entry.ob2ProviderBranchStart === true)
+    if (start < 0) return entries
+    delete entries[start].ob2ProviderBranchStart
+    return entries.slice(start)
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
     throw error
@@ -71,6 +76,24 @@ export function markArchiveEntries(archive: SessionStoreEntry[], incoming: Sessi
     return marked
   })
   return { entries, appended }
+}
+
+/** Import a provider history under the target lane's lock. Clones retain
+ * ob2ArchiveUuid, so regular A → B → A switches only append B's new entries. */
+export async function inheritProviderArchive(
+  key: ArchiveKey, source: SessionStoreEntry[], options: ArchiveIO = {},
+): Promise<void> {
+  if (!key.laneId.startsWith('api:') || !source.length) return
+  const current = await readRollingArchive(key, options) || []
+  const prefix = current.every((entry, i) =>
+    entry.ob2ArchiveUuid && entry.ob2ArchiveUuid === source[i]?.ob2ArchiveUuid)
+  const incoming = prefix ? source.slice(current.length) : source.slice()
+  if (!incoming.length) return
+  if (!prefix) incoming[0] = { ...incoming[0], ob2ProviderBranchStart: true }
+  const file = archiveFile(key, options)
+  await mkdir(/*turbopackIgnore: true*/ path.dirname(file), { recursive: true, mode: 0o700 })
+  await appendFile(/*turbopackIgnore: true*/ file,
+    incoming.map(entry => JSON.stringify(entry) + '\n').join(''), { encoding: 'utf8', mode: 0o600 })
 }
 
 /** Caller holds the window's turn coordinator lock. Never rewrites archive bytes. */

@@ -11,8 +11,8 @@ import { getGptModelCapabilities } from '@/app/lib/gptSubscription/modelCapabili
 //   cc:       { session_id, engine: 'cc', persona_id, cred, provider_id?, model, effort, thinking }
 //   selfhost: { session_id, engine: 'selfhost', persona_id, provider_id, model }
 //
-// CC 线路切换只保存选择；下一句话由 ccSession 回收当前 query，并用目标线路
-// 自己的 resume 点恢复。不同凭据绝不共享 Claude 原生 session。
+// 这里只保存选择。下一轮由 runTurn 在 API 之间复制有效历史，凭据和原生会话仍独立。
+// Pro 仍使用自己的接续点。
 
 export const runtime = 'nodejs'
 

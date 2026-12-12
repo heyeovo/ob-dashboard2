@@ -18,7 +18,7 @@ export type RollingHistorySeed = {
   resumeFrom: string
   sessionStore: SessionStore
   entries: SessionStoreEntry[]
-  source: 'new_seed' | 'manual_body_recovery' | 'archive_seed' | 'model_surface_rebase' | 'persisted'
+  source: 'new_seed' | 'manual_body_recovery' | 'archive_seed' | 'model_surface_rebase' | 'provider_switch' | 'persisted'
   diagnostic?: RollingSeedDiagnostic
 }
 

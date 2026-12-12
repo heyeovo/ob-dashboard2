@@ -16,11 +16,12 @@ import { createTurnBroadcast, publishTurn, turnStream, finishTurn } from '@/app/
 // 第 8 条（旧历史无 process 仍能正常展示）在 tests/cc-history.test.ts。
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { createRollingHistorySeed, materializeRollingNativeSession } from '@/app/lib/cc/rollingHistory'
-import { appendRollingArchive, createArchiveRevisionSeed, readRollingArchive } from '@/app/lib/cc/rollingArchive'
+import { latestApiSource, prepareApiSwitch } from '@/app/lib/cc/providerSwitch'
+import { createRollingHistorySeed, materializeRollingNativeSession, nativeClaudeSessionFile, RollingSeedStore } from '@/app/lib/cc/rollingHistory'
+import { appendRollingArchive, createArchiveRevisionSeed, inheritProviderArchive, readRollingArchive } from '@/app/lib/cc/rollingArchive'
 import { runTurn, type RunTurnInput } from '@/app/lib/cc/runTurn'
 import { applyRuntimeSettings, dropSession, getProUsage } from '@/app/lib/ccSession'
 import { DEFAULT_WEB_SETTINGS } from '@/app/cc/webSettings'
@@ -870,6 +871,144 @@ describe('runTurn：普通回复', () => {
     expect(turns.recordTurn.mock.calls[0][0].raw.usage.contextWindow).toBe(1_000_000)
     expect(handle.events.filter(event => event.event === 'context_snapshot').at(-1)?.data.maxTokens).toBe(1_000_000)
     dropSession(sessionId)
+  })
+
+  it('API A → B → A forks the latest committed native messages without replaying a text wrapper', async () => {
+    const cwd = rollingTestConfigDir
+    const configA = makeConfig({ cwd, laneId: 'api:a', providerId: 'a' })
+    const configB = makeConfig({ cwd, laneId: 'api:b', providerId: 'b' })
+    const first = { id: 1, session_id: configA.sessionId, round_id: 1, created_at: '2026-12-01T12:00:00Z',
+      user_text: '<记忆召回>模拟背景</记忆召回>\n第一问', assistant_text: '第一答', model: 'test-model',
+      client: 'test', route: '/api/cc-chat', source: 'cc' }
+    const seed = createRollingHistorySeed([first], { cwd, fallbackModel: 'test-model' })!
+    const [question, answer] = seed.entries
+    const tool = { ...answer, uuid: '12345678-1234-4123-8123-123456789101',
+      message: { ...answer.message as object, id: 'msg_tool', stop_reason: 'tool_use', content: [
+        { type: 'thinking', thinking: '私有推理', signature: 'private-signature' },
+        { type: 'tool_use', id: 'toolu_fake', name: 'demo', input: { subject: 'fake' } },
+      ] } }
+    const toolResult = { ...question, parentUuid: tool.uuid, uuid: '12345678-1234-4123-8123-123456789102',
+      message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_fake', content: '模拟结果' }] } }
+    answer.parentUuid = toolResult.uuid
+    seed.entries.splice(1, 0, tool, toolResult)
+    seed.sessionStore = new RollingSeedStore(seed.resumeFrom, seed.entries)
+    await materializeRollingNativeSession(seed, cwd)
+    const lanes: Record<string, unknown> = {
+      'api:a': { cc_session_id: seed.resumeFrom, seen_round_id: 1 },
+    }
+    const snapshot = () => turns.getSession.mockResolvedValueOnce({ ok: true, session: {
+      session_id: configA.sessionId, cc_lanes: lanes,
+    }, bucketExclusionIds: [] })
+    snapshot()
+    turns.listAllTurns.mockResolvedValueOnce({ ok: true, error: '', turns: [{ ...first,
+      raw_json: JSON.stringify({ cc_lane_id: 'api:a', cc_turn_uuid: question.uuid }) }] })
+    const failed = createRollingHistorySeed([{ ...first, user_text: 'failed draft', assistant_text: 'not saved' }],
+      { cwd, fallbackModel: 'demo' })!
+    failed.entries[0].parentUuid = answer.uuid
+    for (const entry of failed.entries) entry.sessionId = seed.resumeFrom
+    await appendFile(await nativeClaudeSessionFile(seed.resumeFrom, cwd),
+      failed.entries.map(entry => JSON.stringify(entry) + '\n').join(''))
+    const toB = await driveTurn([initMsg(), textDelta('第二答'), resultMsg()], {
+      config: configB, text: '第二问', expectedLastRoundId: 1,
+    }).promise
+    expect(toB.error || '').toBe('')
+    const bId = String(sdk.queryOptions.at(-1)?.resume)
+    expect(bId).not.toBe(seed.resumeFrom)
+    const bFile = await nativeClaudeSessionFile(bId, cwd)
+    const bHistory = (await readFile(bFile, 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+    expect(bHistory.map(e => e.message.role)).toEqual(['user', 'assistant', 'user', 'assistant'])
+    expect(bHistory[0].message.content).toContain('模拟背景')
+    expect(bHistory[1].message.content).toEqual([tool.message.content[1]])
+    expect(bHistory[2].message).toEqual(toolResult.message)
+    expect(JSON.stringify(bHistory)).not.toContain('private-signature')
+    expect(JSON.stringify((await sdk.promptIterators.at(-1)!.next()).value)).not.toContain('<上次聊到这里>')
+    expect(turns.listAllTurns.mock.calls.at(-1)?.[1].afterRoundId).toBe(0)
+    expect(JSON.stringify(bHistory)).not.toContain('failed draft')
+    expect(await readFile(await nativeClaudeSessionFile(seed.resumeFrom, cwd), 'utf8')).toContain('private-signature')
+
+    // Simulate the two new native entries written by the CLI before switching back.
+    const added = createRollingHistorySeed([{ ...first, user_text: '第二问', assistant_text: '第二答' }],
+      { cwd, fallbackModel: 'test-model' })!.entries
+    added[0].parentUuid = bHistory.at(-1).uuid
+    for (const entry of added) entry.sessionId = bId
+    await appendFile(bFile, added.map(entry => JSON.stringify(entry) + '\n').join(''))
+    lanes['api:b'] = { cc_session_id: bId, seen_round_id: 2 }
+    snapshot()
+    const back = await driveTurn([initMsg(), textDelta('第三答'), resultMsg()], {
+      config: configA, expectedLastRoundId: 2, text: '第三问', resumeHint: seed.resumeFrom,
+    }).promise
+    expect(back.error || '').toBe('')
+    const nextId = String(sdk.queryOptions.at(-1)?.resume)
+    expect([seed.resumeFrom, bId]).not.toContain(nextId)
+    const backFile = await readFile(await nativeClaudeSessionFile(nextId, cwd), 'utf8')
+    expect(backFile.match(/第一答/g)).toHaveLength(1)
+    expect(backFile.match(/第二答/g)).toHaveLength(1)
+    expect(backFile).not.toContain('<上次聊到这里>')
+    expect(turns.listAllTurns.mock.calls.at(-1)?.[1].afterRoundId).toBe(1)
+    const resumed = await getSessionMessages(nextId, { dir: cwd })
+    expect(resumed.map(item => (item.message as { role: string }).role)).toEqual(['user', 'assistant', 'user', 'assistant', 'user', 'assistant'])
+    expect(resumed[1].message).toMatchObject({ content: [tool.message.content[1]] })
+    expect(resumed[2].message).toMatchObject(toolResult.message)
+    expect(JSON.stringify(resumed[4].message)).toContain('第二问')
+    expect(JSON.stringify(resumed[5].message)).toContain('第二答')
+    expect(turns.recordTurn.mock.calls.at(-1)?.[0].raw.provider_switch).toEqual({ from: 'api:b', through_round_id: 2 })
+  })
+
+  it('rolling provider switch respects omitted days, including after A → B → A', async () => {
+    const cwd = rollingTestConfigDir
+    const sessionId = 'cc-rolling-switch'
+    const raw = [1, 2].map(day => ({ id: day, session_id: sessionId, round_id: day,
+      created_at: `2026-12-0${day}T12:00:00Z`, chat_day: `2026-12-0${day}`, user_text: `q${day}`,
+      assistant_text: `reply-${day}`, model: 'demo', client: 'test', route: '/api/cc-chat', source: 'cc' }))
+    const config = makeConfig({ sessionId, cwd, contextRevision: 2, rollingHistory: [raw[1]],
+      rollingContext: { strategy: 'daily_rolling', day_start_hour: 4, timezone: 'Asia/Shanghai',
+        day_modes: { '2026-12-01': 'omit' } }, laneId: 'api:b', providerId: 'b' })
+    const keyA = { havenSessionId: sessionId, laneId: 'api:a' }
+    const keyB = { ...keyA, laneId: 'api:b' }
+    const seed = createRollingHistorySeed(raw, { cwd, fallbackModel: 'demo' })!
+    const { entries } = await appendRollingArchive(keyA, seed.entries)
+    seed.entries = entries
+    seed.sessionStore = new RollingSeedStore(seed.resumeFrom, entries)
+    await materializeRollingNativeSession(seed, cwd)
+    const transfer = await prepareApiSwitch(sessionId, {
+      laneId: keyA.laneId, sessionId: seed.resumeFrom, through: 2, revision: 1,
+    }, config)
+    expect(transfer.seed?.diagnostic?.days?.find(day => day.day === '2026-12-01')?.treatment).toBe('removed')
+    expect(JSON.stringify(transfer.seed?.entries)).not.toContain('reply-1')
+    expect(JSON.stringify(transfer.seed?.entries)).toContain('reply-2')
+    // B existed before the upgrade. Its standalone history must not be concatenated.
+    await appendRollingArchive(keyB, createRollingHistorySeed(
+      [{ ...raw[0], user_text: 'obsolete' }], { cwd, fallbackModel: 'demo' })!.entries)
+    await inheritProviderArchive(keyB, transfer.archive!)
+    await inheritProviderArchive(keyB, transfer.archive!)
+    expect(JSON.stringify(await readRollingArchive(keyB))).not.toContain('obsolete')
+    expect(await readRollingArchive(keyB)).toHaveLength(4)
+    const extra = createRollingHistorySeed([{ ...raw[1], user_text: 'q3', assistant_text: 'reply-3' }],
+      { cwd, fallbackModel: 'demo' })!
+    await appendRollingArchive(keyB, extra.entries)
+    await inheritProviderArchive(keyA, (await readRollingArchive(keyB))!)
+    expect(await readRollingArchive(keyA)).toHaveLength(6)
+  })
+
+  it('refuses to advance past a missing source and can retry from its original checkpoint', async () => {
+    const config = makeConfig({ cwd: rollingTestConfigDir })
+    const seed = createRollingHistorySeed([{ id: 1, session_id: config.sessionId, round_id: 1,
+      created_at: '2026-12-01T12:00:00Z', user_text: 'question', assistant_text: 'answer',
+      model: 'demo', client: 'test', route: '/api/cc-chat', source: 'cc' }], { cwd: config.cwd, fallbackModel: 'demo' })!
+    const source = { laneId: 'api:old', sessionId: seed.resumeFrom, through: 1, revision: 0 }
+    await expect(prepareApiSwitch(config.sessionId, source, config)).rejects.toThrow()
+    await materializeRollingNativeSession(seed, config.cwd)
+    const retry = await prepareApiSwitch(config.sessionId, source, config)
+    expect(retry.seed?.entries.map(e => e.type)).toEqual(['user', 'assistant'])
+  })
+
+  it('does not fork subscription, same-provider or uncommitted lanes', () => {
+    const lanes = { 'api:a': { cc_session_id: 'a', seen_round_id: 3 },
+      'api:b': { cc_session_id: 'b', seen_round_id: 0 } }
+    expect(latestApiSource(lanes, 'subscription')).toBeNull()
+    expect(latestApiSource(lanes, 'api:a')).toBeNull()
+    expect(latestApiSource({ ...lanes, subscription: { seen_round_id: 4 } }, 'api:b')).toBeNull()
+    expect(latestApiSource(lanes, 'api:b')).toMatchObject({ laneId: 'api:a', through: 3 })
   })
 
   it('把当前 CC 线路游标后的其他线路原文一次性补入 SDK 消息，并记录补齐元数据', async () => {

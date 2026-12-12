@@ -189,7 +189,15 @@ MCP `tools/list` 同步时持久化每个工具的名称、说明和 `inputSchem
 
 cc SSE 流式入口，内部拆 `runTurn` / `ccOptions` / `ccHistory` + `processCollector` + 一轮状态机。要求 `request_id + expected_last_round_id + persona_id`；执行前查询 Haven 幂等记录，命中则重放，模型生成后以严格 compare-and-append 写入，Haven 成功后才发送 `done`。
 
-CC Pro (`subscription`) 与每个 CC API provider (`api:<provider_id>`) 分别从 Haven `cc_lanes` 恢复自己的 Claude 原生 session 和 `seen_round_id`，切换线路时回收空闲 query。订阅模型 ID 原样交给 Claude Code，不改写成动态别名；只有 API provider 的 Opus 4.6 模型继续使用内部映射。目标线路游标之后的全部成功文字轮次作为 `<上次聊到这里>` 补入下一条 SDK user message；thinking、图片与文件不补入。浏览器断连后子进程会被回收。
+CC Pro (`subscription`) 与每个 CC API provider (`api:<provider_id>`) 分别从 Haven `cc_lanes` 恢复自己的 Claude 原生 session 和 `seen_round_id`，切换线路时回收空闲 query。订阅模型 ID 原样交给 Claude Code，不改写成动态别名；只有 API provider 的 Opus 4.6 模型继续使用内部映射。浏览器断连后子进程会被回收。
+
+### CC 中转站之间接续
+
+同窗口选择另一条 API 线路后，首次发言按 `cc_lanes` 的最大有效 `seen_round_id` 选取上一次实际使用的 CC 线路。仅当源和目标都是不同的 API 线路时派生新会话。切换选择本身不推进进度。按源线路的保存点截去可识别的未保存尾部，复制当前有效的原生消息链，重建会话 ID、消息 UUID 和父子关系。工具调用和结果保留配对 ID，既有图片、附件正文和召回保留在各自原消息中。移除上游签名相关的思考块和过期系统提醒。凭据、模型、工具权限由目标线路决定。已有文本衔接块不逆向解析。
+
+滚动窗口沿用当前有效消息，revision 变更时先按天重建。模型只接收有效内容。目标存档在生成成功后的同步阶段按 `ob2ArchiveUuid` 继承来源，同前缀只追加新增项。旧站独立历史与来源分叉时，用 `ob2ProviderBranchStart` 标记新段起点，旧段仍在磁盘，后续读取只使用当前段。原生会话无法恢复时保留原线路并报错。Haven 严格保存成功后才推进目标游标。
+
+Pro 和跨引擎补齐继续使用 `<上次聊到这里>`，只处理已接续范围之后的增量文本，避免同一段原生历史再次进入当前用户消息。
 
 ### 原生存档按天切
 
@@ -201,7 +209,7 @@ CC Pro (`subscription`) 与每个 CC API provider (`api:<provider_id>`) 分别�
 
 冷启动先初始化／读取 archive，再选择同 revision 的持久 seed 直接 resume，或从 archive 生成新 revision。固定 → 滚动首次切换通过 SDK 官方导入原生 transcript 作为 archive 初值；存量滚动窗口无 archive 时用当前 RollingSeedStore 初始化，持久副本缺失才导入现有原生 transcript。模型表面格式变化也从 archive 生成滚动 seed，禁止回退到 Haven 正文；固定窗口原有 rebase 行为不变。迁移初始化只读取固定原始 transcript 或旧 RollingSeedStore，不写回标记、来源文件字节不变；同步去重依赖原生 UUID，成功轮次仍给当前 transcript 写回存档标记。全新无历史窗口可初始化空 archive。
 
-所有原生来源丢失时明确报错，用户在上下文检查页二次确认后，`cc-rolling-recovery` 在窗口协调锁内把全量 Haven 正文作为新 archive 初值，再生成当前 raw 日期 seed；旧日期以后仍可改回 raw。先持久化 seed，再以旧 CC session ID 与 state version CAS 切换 Haven lane 与本地 resume；CAS 失败不激活新 resume。只读检查页同时展示本 revision 已保存的重建处理与按当前配置的预览，不导入来源、不生成 seed、不写配置。每日处理凭据仍以 Haven 轮次 `raw_json.rolling_seed.days` 为唯一事实源；按 profile/session + contextRevision + newSessionId 精确查询，不受最近轮数限制。上下文拼接页经轻量 `cc-rolling-state` 读取凭据，新增日期按完整显示；凭据缺失时隐藏状态并按规则估算。当前估算按已保存 treatment 和计数扣除召回、图片；旧诊断的 thinkingPrunedBlockCount 仍读取，新诊断恒为 0，imagePrunedBlockCount 可选以兼容旧数据。保存后估算使用草稿与新规则；显式保存需重拼但配置相同时，以一次性 rebuild_revision 请求在 Haven CAS 下推进 revision，不持久化该请求标记。同 revision 冷恢复仍直接 resume 原 seed。
+所有原生来源丢失时明确报错，用户在上下文检查页二次确认后，`cc-rolling-recovery` 在窗口协调锁内把全量 Haven 正文作为新 archive 初值，再生成当前 raw 日期 seed；旧日期以后仍可改回 raw。先持久化 seed，再以旧 CC session ID 与 state version CAS 切换 Haven lane 与本地 resume；CAS 失败不激活新 resume。只读检查页同时展示本 revision 已保存的重建处理与按当前配置的预览，不导入来源、不生成 seed、不写配置。每日处理凭据仍以 Haven 轮次 `raw_json.rolling_seed.days` 为唯一事实源；按 profile/session + contextRevision + newSessionId 精确查询，不受最近轮数限制。上下文拼接页经轻量 `cc-rolling-state` 读取凭据，新增日期按完整显示；凭据缺失时隐藏状态并按规则估算。当前估算按已保存 treatment 和计数扣除召回、图片；旧诊断的 thinkingPrunedBlockCount 仍读取，按天裁剪的新计数恒为 0，中转站切换单独记录兼容性过滤，imagePrunedBlockCount 可选以兼容旧数据。保存后估算使用草稿与新规则；显式保存需重拼但配置相同时，以一次性 rebuild_revision 请求在 Haven CAS 下推进 revision，不持久化该请求标记。同 revision 冷恢复仍直接 resume 原 seed。
 
 ### cc-chat-selfhost/route.ts
 

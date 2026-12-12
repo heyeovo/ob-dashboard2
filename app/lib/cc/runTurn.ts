@@ -25,7 +25,8 @@ import {
   type RollingSeedDiagnostic,
   type RollingHistorySeed,
 } from '@/app/lib/cc/rollingHistory'
-import { createArchiveRevisionSeed, ensureRollingArchive, syncRollingNativeSession } from '@/app/lib/cc/rollingArchive'
+import { latestApiSource, prepareApiSwitch } from './providerSwitch'
+import { createArchiveRevisionSeed, ensureRollingArchive, inheritProviderArchive, syncRollingNativeSession } from '@/app/lib/cc/rollingArchive'
 import {
   attachSend,
   detachSend,
@@ -589,7 +590,29 @@ export async function runTurn(input: RunTurnInput): Promise<RunTurnResult> {
       turnKind === 'agent_wake' ? wakeState.schedule?.followup_at || '' : '',
     )
 
+    // 10.4：跨引擎补齐与召回排除都以 Haven 为事实源。每轮重读，才能跨刷新、
+    // dev server 重启、Vercel 实例切换和设备切换；不能再依赖模块级 Map。
+    const sessionResult = input.sessionSnapshot || await getConversationSession(sessionId, {
+      includeBucketExclusions: true,
+      signal,
+    })
+    if (!sessionResult.ok) throw new Error(`读取窗口衔接状态失败：${sessionResult.error}`)
+    const laneMap = sessionResult.session?.cc_lanes
+    const switchFrom = config.cred === 'api' ? latestApiSource(laneMap, config.laneId) : null
     const currentLive = peekSession(sessionId)
+    if (switchFrom && currentLive?.busy) throw new Error('这个会话上一轮还没跑完')
+    const laneState = laneMap?.[config.laneId]
+    const ccSeenRoundId = switchFrom?.through || Number(laneState?.seen_round_id || (input.resumeHint || laneMap === undefined
+      ? sessionResult.session?.cc_seen_round_id
+      : 0)) || 0
+    // Include the source's last saved turn only as a checkpoint. Failed requests
+    // can append native messages without advancing the Haven cursor.
+    const switchTurns = switchFrom ? await listAllTurns(sessionId, {
+      afterRoundId: switchFrom.through - 1, includeRaw: true, signal,
+    }) : null
+    if (switchTurns && !switchTurns.ok) throw new Error(`读取中转站接续记录失败：${switchTurns.error}`)
+    const transfer = switchFrom ? await prepareApiSwitch(sessionId, switchFrom, config,
+      switchTurns?.turns.find(turn => turn.round_id === switchFrom.through)) : null
     const rollingHistory = config.rollingHistory || []
     const shouldPrepareHistorySeed = !currentLive ||
       currentLive.resumeKey !== resumeKey ||
@@ -605,7 +628,7 @@ export async function runTurn(input: RunTurnInput): Promise<RunTurnResult> {
     const sourceResumeFrom = currentLive?.resumeKey === resumeKey
       ? currentLive.ccSessionId || effectiveResumeHint || input.resumeHint || ''
       : effectiveResumeHint || input.resumeHint || ''
-    const previousModelSurfaceHash = currentLive?.resumeKey === resumeKey
+    const previousModelSurfaceHash = transfer ? '' : currentLive?.resumeKey === resumeKey
       ? currentLive.modelSurfaceKey
       : sourceResumeFrom
         ? await latestModelSurfaceHashForLane(sessionId, config.laneId, signal)
@@ -614,7 +637,12 @@ export async function runTurn(input: RunTurnInput): Promise<RunTurnResult> {
       sourceResumeFrom && previousModelSurfaceHash && previousModelSurfaceHash !== config.modelSurfaceKey,
     )
     let historySeed: RollingHistorySeed | null = null
-    if (isRolling && (shouldPrepareHistorySeed || modelSurfaceChanged)) {
+    if (transfer) {
+      // A stale iterator or remembered ID for this target must never win over the fork.
+      if (currentLive) dropSession(sessionId, 'api_provider_changed')
+      forgetResumePoint(resumeKey)
+      historySeed = transfer.seed
+    } else if (isRolling && (shouldPrepareHistorySeed || modelSurfaceChanged)) {
       const archive = await ensureRollingArchive({ havenSessionId: sessionId, laneId: config.laneId }, {
         cwd: config.cwd,
         sourceResumeFrom: config.rollingSourceResumeFrom || sourceResumeFrom,
@@ -762,25 +790,13 @@ export async function runTurn(input: RunTurnInput): Promise<RunTurnResult> {
     // 放在 start 前面的话这几秒界面上什么都没有。
     send('start', { session_id: sessionId, request_id: requestId, at: startedAt })
 
-    // 10.4：跨引擎补齐与召回排除都以 Haven 为事实源。每轮重读，才能跨刷新、
-    // dev server 重启、Vercel 实例切换和设备切换；不能再依赖模块级 Map。
-    const sessionResult = input.sessionSnapshot || await getConversationSession(sessionId, {
-      includeBucketExclusions: true,
-      signal,
-    })
-    if (!sessionResult.ok) throw new Error(`读取窗口衔接状态失败：${sessionResult.error}`)
-    const laneMap = sessionResult.session?.cc_lanes
-    const laneState = laneMap?.[config.laneId]
-    const ccSeenRoundId = Number(laneState?.seen_round_id || (input.resumeHint || laneMap === undefined
-      ? sessionResult.session?.cc_seen_round_id
-      : 0)) || 0
-    const missingResult = await listAllTurns(sessionId, {
-      afterRoundId: ccSeenRoundId,
-      includeRaw: true,
-      signal,
+    const missingResult = switchTurns || await listAllTurns(sessionId, {
+      afterRoundId: ccSeenRoundId, includeRaw: true, signal,
     })
     if (!missingResult.ok) throw new Error(`读取跨引擎续聊记录失败：${missingResult.error}`)
-    const missingRouteTurns = missingResult.turns
+    const missingRouteTurns = switchTurns
+      ? switchTurns.turns.filter(turn => turn.round_id > ccSeenRoundId)
+      : missingResult.turns
     const bucketExclusionIds = sessionResult.bucketExclusionIds
 
     /* ── 召回：发送前做，结果拼进 user 正文 ──
@@ -1325,6 +1341,9 @@ export async function runTurn(input: RunTurnInput): Promise<RunTurnResult> {
 
     if (isRolling && live.ccSessionId) {
       try {
+        if (transfer?.archive) {
+          await inheritProviderArchive({ havenSessionId: sessionId, laneId: config.laneId }, transfer.archive)
+        }
         const syncedEntryCount = await syncRollingNativeSession(live.ccSessionId, config.cwd, { havenSessionId: sessionId, laneId: config.laneId })
         console.info(`[cc-rolling-sync ${sessionId}]`, {
           resumeKey,
@@ -1476,6 +1495,7 @@ export async function runTurn(input: RunTurnInput): Promise<RunTurnResult> {
           thinking: thinkingText || undefined,
           process: bucket.processEvents,
           recall: bucket.recallInfo,
+          provider_switch: switchFrom ? { from: switchFrom.laneId, through_round_id: switchFrom.through } : undefined,
           continuity: missingRouteTurns.length > 0
             ? {
                 lane_id: config.laneId,
