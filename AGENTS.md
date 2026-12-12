@@ -2,7 +2,7 @@
 
 Ombre Brain 记忆系统的前端 + cc 聊天引擎。Next.js 16 App Router + Tailwind CSS + TypeScript。和后端 Haven（相邻仓库 `Ombre-Brain-Haven`）一起部署在 VPS，由 Coolify 管理。手机是主要使用场景。
 
-本文件是本仓库唯一的入口：Codex 自动读取，Claude Code 通过 `CLAUDE.md` 的 `@AGENTS.md` 读取。只放每次都要知道的东西，查表资料放 `docs/reference.md`。
+本仓库的项目入口是 `AGENTS.md`。Claude Code 通过 `CLAUDE.md` 的 `@AGENTS.md` 读取。Codex 从父目录或其他工作副本开始时，先核对实际工作目录、分支和本文件。技术细节按需查 `docs/reference.md`。
 
 ## 开工必读
 
@@ -23,7 +23,7 @@ Ombre Brain 记忆系统的前端 + cc 聊天引擎。Next.js 16 App Router + Ta
 for r in /workspace/dashboard /workspace/haven; do cd $r && git fetch -q --prune origin && echo "== $r" && git status -sb | head -5 && git log --oneline origin/main..HEAD && git branch -r --no-merged origin/main; done
 ```
 
-- 本地有没推的提交 → 问小羊推不推；远端有没合并的分支 → 是待验收的 GPT 活还是刻意保留的备选（`try/…` 前缀）
+- 本地有未推提交时问小羊是否推送。核对远端未合并分支的用途，区分待处理工作和刻意保留的备选（`try/…` 前缀）。Codex 分支不自动转给 CC 验收。
 - `docs/handoff/README.md` 里 🔨 进行中 / 🔎 待验收的行
 - `list_todos(domain="tech", done=false)`：顺手核对有没有其实已经做完的，做完就勾
 
@@ -37,28 +37,30 @@ for r in /workspace/dashboard /workspace/haven; do cd $r && git fetch -q --prune
 | `docs/architecture.md` | 详细实现：换窗 / 滚动 / 注入等机制说明 |
 | `DESIGN.md` + `app/globals.css` | 设计规范与 Token |
 | `TECH_DEBT.md` | 代码债务、刻意保留项、技术卡 |
-| `docs/handoff/README.md` | handoff 历史档案的状态索引；handoff 正文默认不读 |
+| `docs/handoff/README.md` | 复杂交接与历史档案的状态索引，正文按需查阅 |
 
 ## 待办去哪
 
-想做的功能 / 活 → OB Todo（`list_todos` / `create_todo`，一句话）；代码债和需要细节的技术卡 → `TECH_DEBT.md`，卡里写对应 Todo ID；handoff 只作历史档案。**在等的事也记 Todo**：交给 GPT 的活（「验收 GPT 分支 xxx」）、等小羊实测的改动，当场记一条，验收完勾掉。细则（含没有 OB 工具时怎么办）见 `MAINTENANCE_CONTRACT.md` 铁律 4。
+按 `MAINTENANCE_CONTRACT.md` 铁律 4、5 区分执行者。Codex 用本地工作笔记接续任务，未经明确授权不得访问 OB。CC 沿用 OB Todo，等待小羊实测等事项也要登记。
 
 ## 协作规范
 
-- 先讨论后动手：高风险改动先列清单等确认；单文件小改可直接执行
-- 不扩散修改范围：用户说改什么只改什么
-- 排障用假设→验证，先问用户再翻代码
-- 结论导向，不贴大段代码走查
-- 一个窗口一个问题；换窗前按「待办去哪」把未完成事项落盘
-- 读文件先 Grep 定位，再按行读需要的区域；不通读大文档
-- Pro 额度按 token 计，git diff / build 输出过长时截断
-- Windows 上跑测试时，建符号链接的用例（目录越界防护等）会因 EPERM 失败：属环境限制，不改系统设置、不修改或跳过测试，在报告里列出用例名，交 CC 在 Linux 验证
+### Codex
+
+- 沿用用户全局协作准则。主窗口可以接续多个话题，由主助手划分任务、按需分工并统一验收。先讨论产品体验，目标和执行范围已确认就推进。只在需要小羊决定或授权时提问。
+- 主助手和子 Agent 均遵守隐私与范围限制。排障优先核对可安全取得的证据。按维护契约验收、记录进度，不要求小羊转交任务或另开窗口。
+- Windows 上若创建符号链接因 `EPERM` 失败，保留原测试和系统设置，记录受影响的用例。主助手在可用的 Linux 环境补验，无法补验时明确说明限制，不把跳过当作通过。
+
+### Claude Code（CC）
+
+- 沿用先讨论后动手的流程。高风险改动先列清单等确认，单文件小改可直接执行。只改约定范围，排障先问小羊，再按假设验证。
+- 一个窗口处理一个问题，换窗前按「待办去哪」记录未完成事项。先搜索定位，再读有关片段。截短冗长输出，向小羊说明结论。
 
 ## Git 与部署
 
 - CC 自己的活先在分支上做（`feat/…` / `fix/…`），commit 和 push 分支不用问；合并进 `main` 前报告改了什么，push `main` 的命令会弹批准卡，小羊点批准即同意上线。commit message 由 AI 拟
 - 后台醒来的活只在 `/workspace/worktrees/<仓库>-<主题>` 的 worktree 分支里做，可以 push 分支，不碰 `main`（代码层面有拦，见 `docs/reference.md`「工作模式放行规则」）
-- Codex 不 push `main`、不合并：一件事一个分支（`fix/…` / `feat/…`），提交并 push 分支后用 `git ls-remote origin <分支名>` 确认远端已有该分支，再停下，由 CC 验收合并。收尾报告写明：分支名、改动范围、按 `MAINTENANCE_CONTRACT.md` 同步了哪些文档、build / 测试结果、对应 OB Todo（完成的写 ID，新增的写一句话原句）
+- Codex 由主助手验收并提出提交建议。说明仓库、改动范围、提交说明、目标分支及上线影响，等小羊明确同意后才执行 commit 和 push。只提交获批内容，范围或目标变更需重新确认。推送功能分支后核对远端分支，合并或推送 `main` 上线须取得对应授权。子 Agent 不提交、不推送、不部署。
 - push `main` 后 Coolify 自动部署：镜像构建先跑 `npm test` 再 build，测试失败则部署失败、旧容器继续服务；确认最新 deployment 对应目标 commit 且健康，未触发或失败时再手动 Redeploy
 - 生产收到 SIGTERM/SIGINT 后旧容器排空，等进行中轮次及 Haven 写入结束后再退出（上限约 10 分钟）；Coolify Stop grace period 当前为 600 秒，必须大于 `DRAIN_TIMEOUT_MS` 并额外留出 20 秒停止收尾及退出余量，变量定义见 `docs/reference.md`。feature 分支 push 不等于已上线。
 - 每次任务收尾主动告知是否需要上线
