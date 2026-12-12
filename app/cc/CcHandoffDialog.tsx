@@ -3,6 +3,8 @@
 import BodyPortal from '@/app/components/BodyPortal'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { MODE_HINT, MODE_LABEL, type CcMode } from '@/app/lib/ccModes'
+import type { CcEngine } from './types'
+import { seg, windowHint } from './windowChoices'
 import {
   buildHandoffSnapshot,
   estimateHandoffTokens,
@@ -20,6 +22,7 @@ export type HandoffTurnPreview = {
 }
 
 export type HandoffPayload = {
+  engine: CcEngine
   mode: CcMode
   snapshot: HandoffSnapshot
   chatTurns: HandoffTurnPreview[]
@@ -49,7 +52,8 @@ type Props = {
   fromSessionId: string | null
   currentMode: CcMode
   personaId: string
-  chatOnly?: boolean
+  currentEngine: CcEngine
+  isRemote?: boolean
   onConfirm: (payload: HandoffPayload) => void | Promise<void>
   onClose: () => void
 }
@@ -144,7 +148,11 @@ function toggleSet(setter: React.Dispatch<React.SetStateAction<Set<string>>>, id
   })
 }
 
-export default function CcHandoffDialog({ fromSessionId, currentMode, personaId, chatOnly = false, onConfirm, onClose }: Props) {
+export default function CcHandoffDialog({ fromSessionId, currentMode, personaId, currentEngine, isRemote = false, onConfirm, onClose }: Props) {
+  const creating = fromSessionId === null
+  const chatOnly = !creating && currentEngine === 'gpt_subscription'
+  const localEngine = isRemote ? 'selfhost' : 'cc'
+  const [engine, setEngine] = useState<CcEngine>(currentEngine === 'gpt_subscription' ? currentEngine : localEngine)
   const [mode, setMode] = useState<CcMode>(currentMode)
   const [pinned, setPinned] = useState<Candidate[]>([])
   const [recent, setRecent] = useState<Candidate[]>([])
@@ -272,7 +280,8 @@ export default function CcHandoffDialog({ fromSessionId, currentMode, personaId,
     setSaving(true)
     setSaveError('')
     try {
-      await onConfirm({ mode: chatOnly ? 'chat' : mode, snapshot, chatTurns: effectiveTurns, fromSessionId })
+      await onConfirm({ engine: creating ? engine : currentEngine, mode: chatOnly ? 'chat' : mode,
+        snapshot, chatTurns: effectiveTurns, fromSessionId })
     } catch (reason) {
       setSaveError(reason instanceof Error ? reason.message : '换窗保存失败，请重试')
     } finally {
@@ -314,6 +323,29 @@ export default function CcHandoffDialog({ fromSessionId, currentMode, personaId,
           <button type="button" onClick={onClose} disabled={saving} className="text-meta text-[var(--color-text-tertiary)] hover:text-[var(--color-text-secondary)]">取消</button>
         </div>
         <div className="no-scrollbar flex-1 overflow-y-auto px-5 py-4">
+          {creating ? (
+            <div className="mb-4 space-y-2">
+              <div role="group" aria-label="引擎" className="flex items-center gap-1.5">
+                <span className="w-11 shrink-0 text-xs text-[var(--color-text-secondary)]">引擎</span>
+                {([localEngine, 'gpt_subscription'] as const).map(value => (
+                  <button key={value} type="button" aria-pressed={engine === value} disabled={saving}
+                    className={`${seg(engine === value)} min-h-11`} onClick={() => setEngine(value)}>
+                    {value === 'gpt_subscription' ? 'GPT' : value === 'selfhost' ? '自建' : 'Claude'}
+                  </button>
+                ))}
+              </div>
+              <div role="group" aria-label="模式" className="flex items-center gap-1.5">
+                <span className="w-11 shrink-0 text-xs text-[var(--color-text-secondary)]">模式</span>
+                {(['chat', 'work'] as const).map(value => (
+                  <button key={value} type="button" aria-pressed={mode === value} disabled={saving}
+                    className={`${seg(mode === value)} min-h-11`} onClick={() => setMode(value)}>
+                    {MODE_LABEL[value]}
+                  </button>
+                ))}
+              </div>
+              <p aria-live="polite" className="text-meta leading-relaxed text-[var(--color-text-tertiary)]">{windowHint(engine, mode)}</p>
+            </div>
+          ) : <>
           <div className="mb-1.5 text-meta text-[var(--color-text-disabled)]">模式</div>
           <div className="mb-4 flex gap-2.5">
             {(chatOnly ? ['chat'] as const : ['chat', 'work'] as const).map(itemMode => (
@@ -323,6 +355,7 @@ export default function CcHandoffDialog({ fromSessionId, currentMode, personaId,
               </button>
             ))}
           </div>
+          </>}
           {error ? <div className="mb-3 rounded-[var(--radius-md)] border border-[var(--color-danger-border)] bg-[var(--color-danger-bg)] px-3 py-2 text-meta text-[var(--color-danger)]">{error}</div> : null}
           <div className="space-y-2">{sections.map(section => <SelectionSection key={section.id} {...section} />)}</div>
         </div>
@@ -330,7 +363,7 @@ export default function CcHandoffDialog({ fromSessionId, currentMode, personaId,
           <div className={`mb-2.5 rounded-[var(--radius-md)] border px-3 py-2 ${snapshot.stats.over_budget ? 'border-[var(--color-pending-border)] bg-[var(--color-pending-bg)] text-[var(--color-pending)]' : 'border-[var(--color-border)] bg-[var(--color-surface-secondary)] text-[var(--color-text-secondary)]'}`}>
             <div className="text-meta font-medium">本次选择：{snapshot.stats.selected_chars.toLocaleString()} 字 · 约 {snapshot.stats.selected_estimated_tokens.toLocaleString()} token</div>
             <div className="mt-0.5 text-2xs opacity-80">
-              统一预算 {snapshot.stats.budget_tokens.toLocaleString()} token{snapshot.stats.over_budget ? `；超出部分会按相同规则裁剪，实际约 ${snapshot.stats.effective_estimated_tokens.toLocaleString()} token，省略 ${snapshot.stats.dropped_item_count} 项` : '；CC 与 selfhost 将使用同一份固定快照'}
+              统一预算 {snapshot.stats.budget_tokens.toLocaleString()} token{snapshot.stats.over_budget ? `，超出部分会按相同规则裁剪，实际约 ${snapshot.stats.effective_estimated_tokens.toLocaleString()} token，省略 ${snapshot.stats.dropped_item_count} 项` : creating ? '，所选背景将在新窗口中固定使用' : '；CC 与 selfhost 将使用同一份固定快照'}
             </div>
           </div>
           {saveError ? <p role="alert" className="mb-2 text-meta text-[var(--color-danger)]">{saveError}</p> : null}

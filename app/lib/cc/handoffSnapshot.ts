@@ -155,6 +155,14 @@ export function handoffSnapshotContent(snapshot: unknown): string {
   return typeof content === 'string' ? content.trim() : ''
 }
 
+/** A new background can include selected reference material but never a prior conversation. */
+export function hasHandoffChat(snapshot: unknown): boolean {
+  if (!snapshot || typeof snapshot !== 'object') return false
+  const value = snapshot as Partial<HandoffSnapshot>
+  return Boolean(value.chat_transcript || value.items?.some(item => item?.kind === 'chat')
+    || /【旧窗口对话[】｜]/.test(handoffSnapshotContent(snapshot)))
+}
+
 export function handoffChatTranscript(snapshot: unknown): string {
   if (!snapshot || typeof snapshot !== 'object') return ''
   const direct = (snapshot as { chat_transcript?: unknown }).chat_transcript

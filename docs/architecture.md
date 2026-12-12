@@ -273,3 +273,21 @@ Haven默认供所有GPT窗口及主动唤醒共用的WS全量传输复用现有p
 Haven 在最终 SDK 调用处校验 body_hash，并通过私有管道等待数据库确认后才发 HTTP 请求。准备、开始发送、上游回执和终态分别记录，崩溃或断线缺少回执时不推断送达。Haven 持久化格式、隔离、迁移和删除边界唯一维护在 Haven reference。Dashboard 不把审计信息加入模型 input，也不在 raw_json 重复保存审计副本；保存重试不重新生成指纹或再次请求模型。
 
 `cc-context-audit` 的 GPT 分支在 CC transcript/MCP/背景重建之前分流，只读 Haven 轮次真实 usage 和持久指纹；当前 revision 只标为当前配置。原 `ContextAuditPanel` 内的 GPT 内容支持两轮选择、较早记录分页和首次不同消息位置，比较共同前缀而非整包哈希。旧轮次缺少原运行时间时仍可能成为首个差异，不能用当前时钟补造；新轮次按 reference 的持久时间元数据契约恢复。旧轮次无证据显示“未记录”；记录读取失败显示失败，不当作缺失；真实缓存 0 与字段未知分开。哈希不能证明上游内部路由、分词、缓存保留或必然命中。
+
+### 新对话与换窗的边界
+
+`CcHandoffDialog` 在 `fromSessionId === null` 时分两行选择引擎和模式，默认沿用当前 Claude 或 GPT 窗口的选择。远程环境的本地执行路径仍为自建。切换选项不重新获取背景，不重置勾选和预算。只有从已有窗口发起的换窗才加载旧聊天候选，GPT 换窗只创建 CHAT。
+
+`windowChoices.ts` 按引擎和协作者从最近选择、已加载窗口摘要和可用目录中决定模型。Claude 优先沿用仍有效的线路与选择，其余沿用上游配置。GPT 只使用当前目录内的型号，力度失效时恢复上游默认。没有匹配的历史选择时用目录首项，目录不可用时先保存新窗并打开本窗设置，配置完成前不能发送。已有窗口不会自动换模型。
+
+GPT 新建时用独立请求字段提交所选背景。服务端校验后按新会话 ID 一次保存模式、引擎、模型和固定快照，确认成功后才切换页面。相同请求重试复用目标 ID。Claude 和自建按原路径在首发时带入快照，临时快照绑定目标会话 ID，切窗后不会带入别的会话。
+
+## 独立 GPT 工作运行时
+
+普通聊天的 GPT-6.2+ 背景组装仅用于聊天 runner。工作窗口通过 Codex 的 `developerInstructions` 追加人设与固定背景，保留原生编程指令。开启召回时在本轮用户输入前以独立参考资料注入，默认关闭。
+
+浏览器按窗口登记正在受理的请求。发送使该窗在途的空闲轮询失效，重复点击不会再次派发。切窗后旧请求回执不更新新窗口，返回时按原请求查询。事件游标跟随助手消息，丢失临时消息时从头读取原事件，重复事件按序号去重。
+
+工作窗口按 `engine=gpt_subscription + mode=work` 分流到 useGptWork 与独立工作 API；普通 useGptChat/runner 只接受 chat。Dashboard 服务器 monitor 接续现有 MCP 执行与权限，浏览器轮询只读原请求状态。Gateway 在既有 SQLite 中持久登记窗口、请求、native thread/turn 映射、事件游标和审批 CAS，原生执行历史留在独立 worker 专用卷；最终/中断聊天仍写 Haven 原 conversation_turns。
+
+独立 worker supervisor 与工具使用不同 Linux UID，控制密钥不进入工具环境，native 目录/工作目录按窗口隔离。Gateway 的 WS-only 代理通过现有官方客户端与刷新锁取当前授权；工具只接收随机租约。HTTP fallback、缺失 usage、应复用前缀但零缓存都停止租约；停止会终止窗口 UID 的命令后代。重启仅核对 journal/native thread，不 turn/start；结果未知时锁住窗口，保存重试只写持久层。部署配置和必须执行的容器/真实验收见 Haven worker README，不能用 mock 结果替代。

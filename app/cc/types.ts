@@ -177,6 +177,9 @@ export type CcMessage = {
   gptOutcome?: GptDone['outcome']
   /** Preserve the exact request while its save is unresolved, for idempotent retry. */
   gptRetryRequest?: GptRequest
+  /** Native item text projection for the independent work runtime. */
+  gptWorkItems?: Record<string, string>
+  gptWorkSeq?: number
   /** 助手这一轮调过的工具 */
   tools?: CcToolEvent[]
   /** thinking / 助手文字 / 工具按实际发生顺序组成的过程时间线 */

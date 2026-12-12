@@ -2,7 +2,9 @@
 
 import { parseWakeOps } from './wakeDisplay'
 import { useGptChat } from './useGptChat'
-import { useGptConnection } from './useGptConnection'
+import { useGptWork } from './useGptWork'
+import { readGptModels, useGptConnection } from './useGptConnection'
+import { newClaudePick, newGptPick, recentWindowModels, type GptPick } from './windowChoices'
 import { gptConnectionLabel } from './gptConnectionUi'
 import { loadCcDraftAttachments } from './ccNavMemory'
 import { mergeTurnMessages } from './turnRecovery'
@@ -288,12 +290,19 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
   const resumeHintRef = useRef('')
   const resumeHintLaneIdRef = useRef('')
   // 5.5 换窗 handoff：首条消息带走的数据。发完即清。
-  const handoffRef = useRef<{ snapshot: HandoffPayload['snapshot'] } | null>(null)
-  const gptHandoffAttempt = useRef<{ sourceId: string; personaId: string; model: string; effort: string; snapshot: HandoffPayload['snapshot']; nextId: string } | null>(null)
+  const handoffRef = useRef<{ sessionId: string; snapshot: HandoffPayload['snapshot'] } | null>(null)
+  const gptHandoffAttempt = useRef<{ sourceId: string; settings: string; nextId: string } | null>(null)
+  const lastChoices = useRef<{ persona: string; cc?: CcUpstreamPick; gpt?: GptPick }>({ persona: personaId })
   const dailyReviewEnabledRef = useRef(false)
   const gptAccount = useGptConnection(effectiveEngine === 'gpt_subscription')
   const gptReady = gptAccount.ready && Boolean(gptAccount.models?.ok
     && gptAccount.models.models.some(model => model.slug === gptModel))
+  useEffect(() => {
+    if (lastChoices.current.persona !== personaId) lastChoices.current = { persona: personaId }
+    if (historyLoading || engineSaving || gptModelSaving) return
+    if (effectiveEngine === 'cc' && credChosen && pick.model) lastChoices.current.cc = pick
+    if (effectiveEngine === 'gpt_subscription' && gptReady) lastChoices.current.gpt = { model: gptModel, effort: gptEffort }
+  }, [personaId, historyLoading, engineSaving, gptModelSaving, effectiveEngine, credChosen, pick, gptReady, gptModel, gptEffort])
 
   // 上游配置：进页面拉一次。拉不到就用空配置（引擎层会退回 .env.local）
   useEffect(() => {
@@ -552,7 +561,7 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
         { cache: 'no-store' },
       )
       const payload = await response.json()
-      if (!response.ok || !payload.ok || !Array.isArray(payload.turns) || payload.turns.length === 0) return
+      if (currentSessionRef.current !== sessionId || !response.ok || !payload.ok || !Array.isArray(payload.turns) || payload.turns.length === 0) return
       const turns = payload.turns as HavenTurnRow[]
       const incoming = turnsToMessages(turns).map(message => (
         message.role === 'assistant' && (message.displaySegments?.length || 0) > 1
@@ -626,18 +635,18 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
   const refreshPending = useCallback(async () => {
     if (!sessionId) return
     try {
-      const res = await fetch(`/api/cc-permission?session_id=${encodeURIComponent(sessionId)}`, {
+      const res = await fetch(`${effectiveEngine === 'gpt_subscription' && mode === 'work' ? '/api/cc-chat-gpt-work' : '/api/cc-permission'}?session_id=${encodeURIComponent(sessionId)}`, {
         cache: 'no-store',
       })
       const data = await res.json()
-      if (!data.ok) return
+      if (!data.ok || currentSessionRef.current !== sessionId) return
       setPending((data.pending || []) as CcPermRequest[])
       setDecided((data.decided || []) as CcPermDecided[])
       setAutoAllowEdits(data.auto_allow_edits === true)
     } catch {
       /* 拉不到就等下一次 */
     }
-  }, [sessionId])
+  }, [sessionId, effectiveEngine, mode])
 
   useEffect(() => {
     if (!sessionId) return
@@ -660,6 +669,18 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
         scope?: 'once' | 'session' | 'always'
       },
     ) => {
+      if (id.startsWith('codex:')) {
+        const [, requestId, encoded] = id.split(':')
+        try {
+          const response = await fetch('/api/cc-chat-gpt-work', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'reply', session_id: sessionId, request_id: requestId, rpc_id: JSON.parse(decodeURIComponent(encoded)), decision: allow ? 'accept' : 'decline' }) })
+          const data = await response.json()
+          if (currentSessionRef.current !== sessionId) return
+          if (!response.ok || !data.ok) setError(String(data.error || '审批已过期，请核对当前工作'))
+        } catch { if (currentSessionRef.current === sessionId) setError('审批未送达，请重试') }
+        if (currentSessionRef.current === sessionId) void refreshPending()
+        return
+      }
       // 先本地摘掉，按钮点下去立刻有反应（服务端 409 时下一次轮询会把它拉回来）
       setPending(prev => prev.filter(p => p.id !== id))
       try {
@@ -1220,11 +1241,11 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
     }
     if (next === 'gpt_subscription') {
       if (pending.length) { setError('CC 还有待处理的工具批准，请先结束这轮操作，再切换到 GPT。'); return }
-      if (mode === 'work') { setError('GPT 不支持工作模式，请新建闲聊窗口后选择 GPT。'); return }
+      if (mode === 'work' && messagesRef.current.length) { setError('请新建独立的 GPT 工作窗口。'); return }
       if ((loadCcDraftAttachments(window.localStorage).get(sessionId) || []).length) {
         setError('草稿中还有附件，请先移除附件，再切换到 GPT。'); return
       }
-      if (!window.confirm('切换到 GPT 仅支持文字闲聊。已有工具、房间、联网与主动唤醒设置会保留，但不会在 GPT 线路执行。是否继续？')) return
+      if (mode !== 'work' && !window.confirm('切换到 GPT 仅支持文字闲聊。已有工具、房间、联网与主动唤醒设置会保留，但不会在 GPT 线路执行。是否继续？')) return
     }
     const previous = localEnginePreference
     const previousPick = pick
@@ -1271,7 +1292,7 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
     setSettingsNote('正在保存 GPT 模型…')
     try {
       const response = await fetch('/api/cc-session-settings', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ session_id: sessionId, persona_id: personaId, engine: 'gpt_subscription', model, effort }) })
+        body: JSON.stringify({ session_id: sessionId, persona_id: personaId, engine: 'gpt_subscription', model, effort, mode }) })
       const data = await response.json()
       if (!response.ok || !data.ok) throw new Error(String(data.error || 'GPT 模型保存失败'))
       if (currentSessionRef.current !== sessionId) return
@@ -1282,7 +1303,7 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
     } catch (reason) {
       if (currentSessionRef.current === sessionId) setSettingsNote((reason as Error).message || '模型保存失败，请重试')
     } finally { setGptModelSaving(false) }
-  }, [sessionId, personaId, gptModel, gptEffort, gptModelSaving, sending, gptAccount.ready, gptAccount.models])
+  }, [sessionId, personaId, gptModel, gptEffort, gptModelSaving, sending, gptAccount.ready, gptAccount.models, mode])
 
   const setPromptModuleEnabled = useCallback(async (
     moduleId: string,
@@ -1326,23 +1347,38 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
 
   const startWithHandoff = useCallback(
     async (payload: HandoffPayload) => {
-      const keepGpt = effectiveEngine === 'gpt_subscription'
+      const creating = payload.fromSessionId === null
+      const target = creating ? payload.engine : effectiveEngine === 'gpt_subscription' ? 'gpt_subscription' : 'cc'
+      const useGpt = target === 'gpt_subscription'
+      if (creating && (historyLoading || engineSaving || gptModelSaving)) throw new Error('请等当前窗口设置载入后再新建对话')
+      const last = lastChoices.current.persona === personaId ? lastChoices.current : undefined
+      let choice = { model: gptModel, effort: gptEffort }
       let nextId = newSessionId()
-      if (keepGpt) {
-        if (!personaId || !gptModel) throw new Error('请先在本窗设置中选择 GPT 模型')
+      if (useGpt) {
+        if (!creating && payload.mode !== 'chat') throw new Error('GPT 换窗只新建闲聊窗口，请从新对话选择工作模式。')
+        if (!personaId || (!creating && !gptModel)) throw new Error('请先在本窗设置中选择 GPT 模型')
         if (sending || historyLoading || gptModelSaving || engineSaving) throw new Error('请等当前操作结束后再换窗')
+        if (creating) {
+          const catalogue = effectiveEngine === 'gpt_subscription' && gptAccount.ready && gptAccount.models?.ok
+            ? gptAccount.models : await readGptModels(AbortSignal.timeout(15000))
+          if (currentSessionRef.current !== sessionId) return false
+          choice = newGptPick(catalogue, effectiveEngine === 'gpt_subscription' && gptModel ? choice : last?.gpt,
+            recentWindowModels(sessions, personaId, 'gpt_subscription'))
+        }
+        const settings = { persona_id: personaId, engine: 'gpt_subscription', model: choice.model,
+          ...(choice.effort ? { effort: choice.effort } : {}),
+          ...(creating ? { mode: payload.mode, background_snapshot: payload.snapshot } : { handoff_snapshot: payload.snapshot }) }
+        const key = JSON.stringify(settings)
         const previous = gptHandoffAttempt.current
-        if (previous?.sourceId === sessionId && previous.personaId === personaId
-          && previous.model === gptModel && previous.effort === gptEffort && previous.snapshot === payload.snapshot) nextId = previous.nextId
-        gptHandoffAttempt.current = { sourceId: sessionId, personaId, model: gptModel, effort: gptEffort, snapshot: payload.snapshot, nextId }
+        if (previous?.sourceId === sessionId && previous.settings === key) nextId = previous.nextId
+        gptHandoffAttempt.current = { sourceId: sessionId, settings: key, nextId }
         const response = await fetch('/api/cc-session-settings', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ session_id: nextId, persona_id: personaId, engine: 'gpt_subscription',
-            model: gptModel, ...(gptEffort ? { effort: gptEffort } : {}), handoff_snapshot: payload.snapshot }),
+          body: JSON.stringify({ session_id: nextId, ...settings }),
         })
         const result = await response.json().catch(() => null)
-        if (!response.ok || !result?.ok) throw new Error(result?.error || '换窗资料未能确认保存，请重试')
+        if (!response.ok || !result?.ok) throw new Error(result?.error || '新窗口资料未能确认保存，请重试')
         gptHandoffAttempt.current = null
         if (currentSessionRef.current !== sessionId) return false
         replaceGptHandoffLink(nextId, sessionId)
@@ -1350,6 +1386,9 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
         replaceGptHandoffLink(null, sessionId)
       }
       // 先做 startNewSession 同款重置
+      historyAbortRef.current?.abort()
+      historyAbortRef.current = null
+      setHistoryLoading(false)
       draftsRef.current.set(sessionId, draft)
       abortRef.current?.abort()
       abortRef.current = null
@@ -1364,10 +1403,9 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
       setHistoryTurnCount(0)
       setHistoryBeforeId(null)
       setHasEarlierHistory(false)
-      if (!keepGpt) {
-        setLocalEnginePreference('cc')
-        setGptModel(''); setGptEffort('')
-      }
+      setLocalEnginePreference(target)
+      setGptModel(useGpt ? choice.model : '')
+      setGptEffort(useGpt ? choice.effort : '')
       setPromptModuleOverrides({})
       promptModuleOverridesRef.current = {}
       lastRoundIdRef.current = 0
@@ -1378,22 +1416,28 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
       setWebSettings(webDefaults)
       resumeHintRef.current = ''
       resumeHintLaneIdRef.current = ''
-      const defaultPick = pickFromConfig(upstream)
+      const defaultPick = creating && target === 'cc'
+        ? newClaudePick(upstream, last?.cc, recentWindowModels(sessions, personaId, 'cc'))
+        : pickFromConfig(upstream)
       ccRoutePicksRef.current = routePicksFromConfig(upstream)
-      ccPickRef.current = ccRoutePicksRef.current[defaultPick.kind]
-      selfhostPickRef.current = defaultPick
+      ccRoutePicksRef.current[defaultPick.kind] = defaultPick
+      ccPickRef.current = defaultPick
+      selfhostPickRef.current = pickFromConfig(upstream)
+      if (creating) setCredChosen(Boolean(upstream.providers.length || upstream.subscriptionModels.length))
       setPick(defaultPick)
-      setMode(keepGpt ? 'chat' : payload.mode)
-      if (keepGpt) setIsRolling(false)
+      setMode(payload.mode)
+      setIsRolling(false)
       // 日回顾现在与其他 handoff 条目一样逐项选择并进入同一份固定快照，
       // 不再额外初始化「默认最近三天」以免重复注入。
       dailyReviewEnabledRef.current = false
 
       // 存 handoff 数据，首条 send 时带走
-      handoffRef.current = keepGpt ? null : { snapshot: payload.snapshot }
+      handoffRef.current = useGpt ? null : { sessionId: nextId, snapshot: payload.snapshot }
+      if (useGpt && !choice.model) return 'configure-gpt'
       return true
     },
-    [sessionId, draft, upstream, webDefaults, effectiveEngine, personaId, gptModel, gptEffort, sending, historyLoading, gptModelSaving, engineSaving],
+    [sessionId, draft, upstream, webDefaults, effectiveEngine, personaId, gptModel, gptEffort, sending, historyLoading,
+      gptModelSaving, engineSaving, gptAccount.ready, gptAccount.models, sessions],
   )
 
   /**
@@ -1546,15 +1590,18 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
     }
   }, [webSettings])
 
-  const gpt = useGptChat({ sessionId, personaId, enabled: effectiveEngine === 'gpt_subscription',
+  const gptOptions = { sessionId, personaId, enabled: effectiveEngine === 'gpt_subscription',
     ready: !historyLoading, model: gptModel, effort: gptEffort, mode, messagesRef, currentSessionRef, abortRef, lastRoundIdRef,
     setMessages, setSending, setError, setDraft,
     requestContext: () => ({ include_daily_review: dailyReviewEnabledRef.current,
-      ...(handoffRef.current ? { handoff_snapshot: handoffRef.current.snapshot } : {}) }),
-    accepted: () => { handoffRef.current = null }, saved: () => { void refreshSessions() },
+      ...(handoffRef.current?.sessionId === sessionId ? { handoff_snapshot: handoffRef.current.snapshot } : {}) }),
+    accepted: () => { if (handoffRef.current?.sessionId === sessionId) handoffRef.current = null }, saved: () => { void refreshSessions() },
     attention: () => { void gptAccount.reload() },
     refreshPermissions: () => { void refreshPending() },
-  })
+  }
+  const gptChat = useGptChat({ ...gptOptions, enabled: gptOptions.enabled && mode !== 'work' })
+  const gptWork = useGptWork({ ...gptOptions, enabled: gptOptions.enabled && mode === 'work' })
+  const gpt = mode === 'work' ? gptWork : gptChat
 
   const stop = useCallback(() => {
     if (effectiveEngine === 'gpt_subscription') { void gpt.stop(); return }
@@ -2076,7 +2123,7 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
           attachment_ids: attachmentIds,
           mode,
           include_daily_review: dailyReviewEnabledRef.current,
-          ...(handoffRef.current ? {
+          ...(handoffRef.current?.sessionId === sessionId ? {
             handoff_snapshot: handoffRef.current.snapshot,
           } : {}),
         }
@@ -2107,10 +2154,6 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
             // 第 5 条：进程已丢时靠它 resume 接回上下文；有活进程服务端会忽略
             ...(resumeHintRef.current ? { resume_hint: resumeHintRef.current } : {}),
             ...(resumeHintLaneIdRef.current ? { resume_hint_lane_id: resumeHintLaneIdRef.current } : {}),
-            // 5.5 换窗 handoff：首条消息带桶 id 和源会话 id，服务端拉内容注入
-            ...(handoffRef.current ? {
-              handoff_snapshot: handoffRef.current.snapshot,
-            } : {}),
           }),
           signal: ac.signal,
         }, startedAt => {
@@ -2129,7 +2172,7 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
         }
 
         // 5.5：handoff 只随首条带一次，发出去就清
-        if (handoffRef.current) handoffRef.current = null
+        if (handoffRef.current?.sessionId === sessionId) handoffRef.current = null
 
         // SSE 消费（读流 → 切帧 → 按事件分发）在 ccSseConsumer 里，
         // 这里只写「每个事件怎么改界面状态」。
@@ -2437,7 +2480,7 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
     mode,
     setMode,
     /** cc 已经在这个窗口开口 —— 模式和联网工具不能再改。 */
-    modeLocked: ccSessionStarted,
+    modeLocked: ccSessionStarted || (effectiveEngine === 'gpt_subscription' && sessionStarted),
     /** 生成期间不允许换线路；空闲时 Pro / API / selfhost 都可手动往返。 */
     providerLocked: providerSelectionLocked(effectiveEngine, sending || messages.some(message => message.deliveryState === 'detached')),
     upstream,
