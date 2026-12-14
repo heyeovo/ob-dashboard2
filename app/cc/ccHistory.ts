@@ -443,12 +443,19 @@ export function metaOfTurns(turns: HavenTurnRow[]): {
   } | null
   ccSessionId: string
 } {
+  let wakeSessionId = ''
   for (let i = turns.length - 1; i >= 0; i -= 1) {
     if (turns[i].source === 'gpt_subscription') continue
     const rawJson = turns[i]?.raw_json
     if (!rawJson) continue
     try {
       const parsed = JSON.parse(rawJson) as Record<string, unknown>
+      const ccSessionId = typeof parsed.cc_session_id === 'string' ? parsed.cc_session_id : ''
+      // 唤醒可以更新接回点，但后台禁用联网，前台仍沿用上次手动聊天的窗口设置。
+      if (turns[i].turn_kind === 'agent_wake') {
+        wakeSessionId ||= ccSessionId
+        continue
+      }
       const s = parsed?.settings as Record<string, unknown> | undefined
       const settings = s
         ? {
@@ -463,14 +470,13 @@ export function metaOfTurns(turns: HavenTurnRow[]): {
                 : undefined,
           }
         : null
-      const ccSessionId = typeof parsed?.cc_session_id === 'string' ? parsed.cc_session_id : ''
       // 只要这轮带了任一新字段就用它；否则接着往前找老一点的轮
-      if (settings || ccSessionId) return { settings, ccSessionId }
+      if (settings || ccSessionId) return { settings, ccSessionId: wakeSessionId || ccSessionId }
     } catch {
       /* 解不出来接着往前找 */
     }
   }
-  return { settings: null, ccSessionId: '' }
+  return { settings: null, ccSessionId: wakeSessionId }
 }
 
 export function turnsToMessages(turns: HavenTurnRow[]): CcMessage[] {

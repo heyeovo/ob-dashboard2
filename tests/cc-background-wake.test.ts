@@ -55,6 +55,39 @@ beforeEach(() => {
 })
 
 describe('Dashboard background wake runner', () => {
+  it.each(['agent_schedule', 'cache_keepalive'] as const)('saves the actual API lane and SDK session for %s', async cause => {
+    const config = {
+      laneId: 'api:a', cred: 'api', providerId: 'a', model: 'claude-test', mode: 'chat',
+      effort: 'high', thinking: false, contextRevision: 7,
+      webSettings: { searchEnabled: false, fetchEnabled: false },
+      envOverrides: { authToken: 'synthetic-secret' },
+    }
+    loader.load.mockResolvedValue({
+      persona: { id: 'ombre' }, config, laneId: config.laneId, resumeHint: 'native-old',
+      sessionSnapshot: { ok: true, session: { cc_seen_round_id: 3 } },
+    })
+    const rollingSeed = { newSessionId: 'native-new', contextRevision: 7, days: [] }
+    runner.run.mockResolvedValueOnce({
+      ok: true, phase: 'succeeded', nativeSessionId: 'native-new', rollingSeed,
+      assistantText: cause === 'cache_keepalive' ? '[agent_wake_noop]' : '醒了',
+    })
+    const result = await runBackgroundWake({
+      sessionId: 'window-1', laneId: config.laneId, wakeId: 'wake-api', at: '2026-08-31T12:55:00Z', cause,
+    })
+    expect(result.status).toBe('completed')
+    const saved = haven.record.mock.calls[0][0]
+    expect(saved).toMatchObject({
+      laneId: 'api:a', turnKind: 'agent_wake',
+      raw: {
+        cred_mode: 'api', cc_lane_id: 'api:a', provider_id: 'a', cc_session_id: 'native-new',
+        rolling_context_revision: 7, rolling_seed: rollingSeed, mode: 'chat',
+        settings: { cred: 'api', provider_id: 'a', model: 'claude-test', effort: 'high', thinking_on: false },
+      },
+    })
+    expect(saved.raw.settings).not.toHaveProperty('web')
+    expect(JSON.stringify(saved.raw)).not.toContain('synthetic-secret')
+  })
+
   it.each(['quiet', 'loud', 'noop', 'empty'])('persists %s delivery and preserves non-marker events', async delivery => {
     const body = '第一段。\n第二段。'
     const text = delivery === 'quiet' ? ` \n[agent_wake_quiet] ${body}`
@@ -90,8 +123,10 @@ describe('Dashboard background wake runner', () => {
     }))
     expect(haven.record).toHaveBeenCalledWith(expect.objectContaining({
       requestId: 'wake-1', expectedLastRoundId: 3, turnKind: 'agent_wake', laneId: 'subscription',
-      raw: expect.objectContaining({ cc_turn_uuid: 'native-wake-uuid' }),
+      raw: expect.objectContaining({ cc_turn_uuid: 'native-wake-uuid', cred_mode: 'subscription' }),
     }))
+    expect(haven.record.mock.calls[0][0].raw.provider_id).toBeUndefined()
+    expect(haven.record.mock.calls[0][0].raw.cc_session_id).toBeUndefined()
   })
 
   it('sends only the cause and optional reason to the model', async () => {

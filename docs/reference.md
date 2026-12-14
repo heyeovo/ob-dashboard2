@@ -69,6 +69,7 @@ production 必须配置以下六项：
 ## cc 数据持久化契约
 
 - 同窗口 CC API 中转站切换由 `app/lib/cc/providerSwitch.ts` 在下一次发言时处理。按 Haven 已保存的最近 CC 线路，从上一 API 会话派生独立的新原生会话。保留有效的双方消息、工具调用与结果、已注入的记忆和媒体，不携带上游专属的思考块。切回旧站也从最近进度接续。滚动窗口仍按当前日期设置筛选，切换不修改原线路的存档。缺少可恢复的原生来源时停止并提示。
+- CC 后台唤醒（含静默轮次）按实际执行线路提交。Haven 根据 `raw.cred_mode` 和 `raw.provider_id` 更新线路，`cc_lane_id` 不能替代中转站编号。保存本轮 SDK 返回的 `cc_session_id`、滚动版本与重建凭据，并保留模型、推理强度和思考开关。没拿到会话编号时沿用 Haven 已有的恢复指针。重新打开窗口使用最新接回点，联网设置仍取前台轮次。
 - Pro 与其他引擎仍沿用原有衔接方式。原生会话未覆盖的跨引擎对话以 `<上次聊到这里>` 文本块注入当前 user 消息。每轮开头单独一行标 `[YYYY-MM-DD HH:mm]` 北京时间，下面接双方正文，轮与轮之间空行；取该轮 Haven `created_at` 保存时间，不表示各自发送时刻。缺失或无效时间不标注；工具调用和结果不在此正文块内。
 
 - 窗口 MCP 覆盖属于长期配置，存 Haven `conversation_sessions.mcp_overrides`（整份替换，最多 64 个合法 server name → boolean，空对象恢复跟随默认）；全局默认值存 Haven MCP 配置的 `servers[].defaultInWindows` / `builtInDefaults`，缺省 true。生效为全局开启且（本窗覆盖 ?? 默认带上）；全局关闭不能被本窗打开。Agent Wake 沿用自己的窗口开关，不参与覆盖。CC 前台、房间内调用及后台唤醒轮次共用窗口过滤，自建引擎也按相同窗口覆盖过滤远程 MCP；自动化 Pro runner 原本使用空 MCP 集合，继续不注入任何 MCP，CC 工具调用时重读 Haven 拒绝本窗禁用工具；权限读取失败拒绝调用。无覆盖且默认全带时保持原 MCP 定义 key、SDK 配置和 disallowedTools 字节一致；切换只影响有效集合变化窗口的下一轮缓存。

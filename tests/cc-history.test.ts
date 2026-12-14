@@ -231,6 +231,21 @@ describe('ccHistory：旧历史兼容', () => {
     ).toBe('chat')
   })
 
+  it('连续唤醒后用最新接回点，前台联网设置不变', () => {
+    const foreground = turn({ raw_json: JSON.stringify({
+      cc_session_id: 'old', settings: { provider_id: 'a', web: { searchEnabled: true, fetchEnabled: false } },
+    }) })
+    const wakes = ['next', 'latest'].map(cc_session_id => turn({
+      turn_kind: 'agent_wake',
+      raw_json: JSON.stringify({ cc_session_id, settings: { provider_id: 'a' } }),
+    }))
+    expect(metaOfTurns([foreground, ...wakes])).toMatchObject({
+      ccSessionId: 'latest', settings: { providerId: 'a', web: { searchEnabled: true, fetchEnabled: false } },
+    })
+    expect(metaOfTurns(wakes)).toEqual({ ccSessionId: 'latest', settings: null })
+    expect(metaOfTurns([...wakes, foreground]).ccSessionId).toBe('old')
+  })
+
   it('metaOfTurns：老消息没有 settings / cc_session_id 时返回空', () => {
     const meta = metaOfTurns([turn({ id: 1 })])
     expect(meta.settings).toBeNull()
