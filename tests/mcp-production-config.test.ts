@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   fallbackMcpConfig,
   loadMcpConfig,
+  readExistingMcpConfig,
   toSdkMcpServers,
   validateMcpConfig,
 } from '@/app/lib/ccMcp'
@@ -84,6 +85,22 @@ describe('MCP production address boundary', () => {
       type: 'object',
       properties: { query: { type: 'string' } },
     })
+  })
+
+  it('only reads existing configuration for wake parity and never seeds missing settings', async () => {
+    vi.stubEnv('NODE_ENV', 'production')
+    vi.stubEnv('HAVEN_GATEWAY_URL', 'https://haven.example/root/')
+    vi.stubEnv('OMBRE_GATEWAY_TOKEN', 'synthetic')
+    const persisted = remoteConfig('https://mcp.example/mcp')
+    const upstream = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ config: persisted }))
+      .mockResolvedValueOnce(Response.json({}))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    vi.stubGlobal('fetch', upstream)
+    expect(await readExistingMcpConfig()).toEqual(validateMcpConfig(persisted))
+    expect(await readExistingMcpConfig()).toBeNull()
+    expect(await readExistingMcpConfig()).toBeNull()
+    expect(upstream.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'GET', 'GET'])
   })
 
   it('loads persisted MCP config through the existing Haven gateway path', async () => {

@@ -21,7 +21,7 @@ import { resolveAttachments } from '../havenAttachments'
 import { attachSend, detachSend, type CcSend } from '../ccChannel'
 import { buildGptAudit, gptModelBodyHash } from './audit'
 import { GPT_TOOL_STEPS, openGptTools } from './tools'
-import { controlGptRequest, GptTransportError, streamGpt, type GptModelInput } from './transport'
+import { checkGptInputSize, GPT_REQUEST_BYTES, controlGptRequest, GptTransportError, streamGpt, type GptModelInput } from './transport'
 import { GPT_ENGINE, gptError, type GptDone, type GptError, type GptEventMap, type GptRequest, type GptUsage } from './contract'
 
 export const GPT_TURN_TIMEOUT_MS = 9 * 60_000
@@ -141,11 +141,44 @@ function addUsage(previous: GptUsage | null, current: GptUsage | null): GptUsage
     cached_tokens: sum('cached_tokens'), reasoning_tokens: sum('reasoning_tokens') }
 }
 
+// null denotes the outgoing message. Only load images belonging to the selected GPT history.
+async function resolveGptImages(request: GptRequest, history: HavenTurn[], signal: AbortSignal) {
+  const images = new Map<number | null, string[]>()
+  let bytes = 0
+  async function load(ids: string[], turn?: HavenTurn) {
+    if (!ids.length) return
+    signal.throwIfAborted()
+    const resolved = await resolveAttachments(ids, request.session_id, turn?.attachments)
+      .catch(() => { throw gptError(request.request_id, 'attachment_unavailable',
+        turn ? '无法读取历史图片，请清除失效附件或换窗继续' : '无法读取所选图片，请移除后重新选图') })
+    const urls = ids.map((id, index) => {
+      const item = resolved[index]
+      if (item?.id !== id || item.kind !== 'image' || !item.base64 || Buffer.byteLength(item.base64, 'base64') > 2 * 1024 * 1024) {
+        throw gptError(request.request_id, 'attachment_invalid', 'GPT 只支持压缩后每张不超过 2 MB 的 JPEG、PNG 或 WebP 图片')
+      }
+      const url = `data:${item.mime_type};base64,${item.base64}`
+      bytes += url.length
+      if (bytes >= GPT_REQUEST_BYTES - 1024) {
+        throw gptError(request.request_id, 'attachment_context_limit', '图片超过发送上限，请减少图片或换窗继续。')
+      }
+      return url
+    })
+    images.set(turn?.round_id ?? null, urls)
+  }
+  await load(request.attachment_ids || [])
+  for (const turn of history) {
+    if (turn.source !== GPT_ENGINE) continue
+    const ids = turn.attachments?.filter(item => item.kind === 'image' && !item.cleared).map(item => item.id)
+    if (ids?.length) await load(ids, turn)
+  }
+  return images
+}
+
 async function generate(job: Job, prepared: {
   session: NonNullable<Awaited<ReturnType<typeof getConversationSession>>['session']>
   persona: NonNullable<Awaited<ReturnType<typeof getPersona>>['persona']>
   history: HavenTurn[]; exclusions: string[]; rollingAppend: string; model: string
-  image?: Parameters<typeof buildGptContext>[0]['image']
+  images?: Parameters<typeof buildGptContext>[0]['images']
 }) {
   const request = job.request
   let text = ''
@@ -213,15 +246,13 @@ async function generate(job: Job, prepared: {
       beginAgentWakeTurn(wakeStateKey, job.wake ? 'background' : 'foreground',
         schedule.agent_wake_min_minutes, schedule.agent_wake_enabled, schedule.followup_min_minutes, schedule.alarms, schedule.followup_at)
     }
-    if (!job.wake || wakeStateKey) {
-      toolRuntime = await openGptTools(request.session_id, prepared.session.mcp_overrides, signal,
-        { background: Boolean(job.wake), wakeStateKey })
-      signal.throwIfAborted()
-      for (const warning of toolRuntime.warnings) {
-        const tool = { id: randomUUID(), name: `MCP · ${warning.server}`, status: 'error' as const, error: warning.error }
-        showTool({ ...tool, status: 'running' })
-        showTool(tool)
-      }
+    toolRuntime = await openGptTools(request.session_id, prepared.session.mcp_overrides, signal,
+      { background: Boolean(job.wake), wakeStateKey, personaId: request.persona_id })
+    signal.throwIfAborted()
+    for (const warning of toolRuntime.warnings) {
+      const tool = { id: randomUUID(), name: `MCP · ${warning.server}`, status: 'error' as const, error: warning.error }
+      showTool({ ...tool, status: 'running' })
+      showTool(tool)
     }
     const namespaces = toolRuntime?.namespaces || []
     const capabilities = await getGptModelCapabilities(prepared.model, signal)
@@ -237,6 +268,7 @@ async function generate(job: Job, prepared: {
     let modelInput: GptModelInput = { model: prepared.model, instructions: assembled.instructions, input: assembled.input,
       ...(effort ? { reasoning: { effort } } : {}),
       ...(namespaces.length ? { tools: namespaces, include: ['reasoning.encrypted_content'] } : {}) }
+    if (prepared.images?.size) checkGptInputSize({ ...modelInput, request_id: request.request_id })
     const audit = await controlGptRequest({ action: 'prepare', request_id: request.request_id,
       session_id: request.session_id, owner: job.owner, snapshot: buildGptAudit(prepared.model, assembled, modelInput) })
     if (!audit.ok) throw new GptTransportError(audit.code || 'audit_persistence_failed', '发送前审计记录未保存，本轮尚未发送', true)
@@ -267,7 +299,7 @@ async function generate(job: Job, prepared: {
     send(job, 'context', context)
     send(job, 'usage', { usage })
   } catch (error) {
-    job.generationError = generationFailure(job, error, Boolean(prepared.image))
+    job.generationError = generationFailure(job, error, Boolean(prepared.images?.size))
     outcome = job.abort.signal.aborted ? 'cancelled' : 'failed'
     if (!startedModel || job.wake) { send(job, 'error', job.generationError); return }
   } finally {
@@ -289,6 +321,7 @@ async function generate(job: Job, prepared: {
   const rawRecord = { version: 1, engine: GPT_ENGINE, model: prepared.model, request_id: request.request_id,
     gpt_request_fingerprint: job.fingerprint, rolling_context_revision: prepared.session.context_revision,
     gpt_runtime_context: runtimeContext,
+    ...(request.attachment_ids?.length ? { gpt_attachment_ids: request.attachment_ids } : {}),
     outcome, stop_reason: outcome, usage, response_id: responseId, official_request_id: officialRequestId,
     display_segments: job.wake ? buildDisplaySegments(visibleText) : undefined,
     recall: recallData, context, generation_error: job.generationError,
@@ -405,23 +438,11 @@ export async function startGptTurn(request: GptRequest, signal: AbortSignal): Pr
     // Session/rolling preparation failures must not consume non-repeatable admission.
     // Keep admission immediately before handing off generation; an admitted request
     // still cannot repeat a model call, including after a process restart.
-    const currentImageId = request.attachment_ids?.[0]
-    const imageTurn = currentImageId ? undefined : [...rolling.history].reverse().find(turn => turn.source === GPT_ENGINE
-      && turn.attachments?.some(item => item.kind === 'image' && !item.cleared))
-    const imageId = currentImageId || imageTurn?.attachments?.find(item => item.kind === 'image' && !item.cleared)?.id
-    let image: Parameters<typeof buildGptContext>[0]['image']
-    if (imageId) {
-      if (currentImageId && history.turns.some(turn => turn.attachments?.some(item => item.id === currentImageId))) {
-        throw gptError(request.request_id, 'attachment_already_sent', '该图片已发送过，请重新选图')
-      }
-      const [resolved] = await resolveAttachments([imageId], request.session_id, imageTurn?.attachments)
-        .catch(() => { throw gptError(request.request_id, 'attachment_unavailable',
-          currentImageId ? '无法读取所选图片，请移除后重新选图' : '无法读取历史图片，请清除失效附件或重新发图') })
-      if (resolved?.kind !== 'image' || !resolved.base64 || Buffer.byteLength(resolved.base64, 'base64') > 2 * 1024 * 1024) {
-        throw gptError(request.request_id, 'attachment_invalid', 'GPT 只支持压缩后不超过 2 MB 的 JPEG、PNG 或 WebP 图片')
-      }
-      image = { url: `data:${resolved.mime_type};base64,${resolved.base64}`, roundId: imageTurn?.round_id ?? null }
+    if (request.attachment_ids?.length && history.turns.some(turn =>
+      turn.attachments?.some(item => request.attachment_ids?.includes(item.id)))) {
+      throw gptError(request.request_id, 'attachment_already_sent', '该图片已发送过，请重新选图')
     }
+    const images = await resolveGptImages(request, rolling.history, job.abort.signal)
     job.abort.signal.throwIfAborted()
     const claim = await controlGptRequest({ action: 'claim', request_id: request.request_id, session_id: request.session_id,
       fingerprint, owner: job.owner, user_activity: true })
@@ -432,7 +453,7 @@ export async function startGptTurn(request: GptRequest, signal: AbortSignal): Pr
     send(job, 'init', { engine: GPT_ENGINE, model, session_id: request.session_id, request_id: request.request_id })
     handedOff = true
     void generate(job, { session, persona: persona.persona, history: rolling.history, rollingAppend: rolling.content,
-      exclusions: [...new Set([...sessionResult.bucketExclusionIds, ...rolling.pinnedBucketIds])], model, image })
+      exclusions: [...new Set([...sessionResult.bucketExclusionIds, ...rolling.pinnedBucketIds])], model, images })
       .catch(() => send(job, 'error', { ...gptError(request.request_id, 'persistence_unknown', '无法确认保存结果，请用同一发送标识核对', 'persistence', true), persistence_unknown: true }))
       .finally(async () => { clearTimeout(timer); await finish(job) })
     return turnStream(turn, signal)
@@ -556,6 +577,14 @@ export async function runGptBackgroundWake(input: BackgroundWakeInput, text: str
       ? await loadRollingWindowAppend(sessionId, session, sessionResult.contextDays, { includeRooms: false })
       : { content: '', history: history.turns, pinnedBucketIds: [] }
     abort.signal.throwIfAborted()
+    let images: Awaited<ReturnType<typeof resolveGptImages>>
+    try {
+      images = await resolveGptImages(request, rolling.history, abort.signal)
+    } catch (error) {
+      if (abort.signal.aborted) return { status: 'superseded', reason: 'cancelled' }
+      return { status: 'failed', error: (error as GptError).message || '读取 GPT 历史图片失败' }
+    }
+    abort.signal.throwIfAborted()
     const begun = await beginAgentWakeRun({ sessionId, laneId: GPT_ENGINE, wakeId, leaseOwner,
       scheduleVersion: input.scheduleVersion || 0, signal: abort.signal })
     if (!begun.ok) return { status: 'failed', error: begun.error }
@@ -568,7 +597,7 @@ export async function runGptBackgroundWake(input: BackgroundWakeInput, text: str
     if (!claim.ok) return { status: 'superseded', reason: claim.code || 'schedule_superseded' }
     job.admitted = true
     await generate(job, { session, persona: persona.persona, history: rolling.history,
-      rollingAppend: rolling.content, exclusions: [], model })
+      rollingAppend: rolling.content, exclusions: [], model, images })
     if (job.done) return { status: 'completed', turnId: job.done.turn_id, laneId: GPT_ENGINE }
     const error = job.generationError
     if (abort.signal.aborted) return { status: 'superseded', reason: 'cancelled' }

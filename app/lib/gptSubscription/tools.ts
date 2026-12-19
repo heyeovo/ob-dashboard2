@@ -3,10 +3,10 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { CcToolEvent } from '@/app/cc/types'
 import { answerPermission, requestPermission } from '../ccChannel'
 import { builtInMcpPermissionForTool } from '../cc/builtInMcp'
-import { AGENT_WAKE_SDK_TOOL_NAME, agentWakeMcpModelSurface, executeAgentWakeTool } from '../cc/agentWakeTool'
-import { loadMcpConfig } from '../ccMcp'
+import { AGENT_WAKE_SERVER_NAME, AGENT_WAKE_SDK_TOOL_NAME, agentWakeMcpModelSurface, executeAgentWakeTool } from '../cc/agentWakeTool'
+import { loadMcpConfig, readExistingMcpConfig } from '../ccMcp'
 import { getConversationSession } from '../havenTurns'
-import { createSelfhostMcpRuntime, type SelfhostMcpRuntime, type SelfhostMcpTool } from '../selfhost/mcp'
+import { createSelfhostMcpRuntime, mcpConfigDigest, type SelfhostMcpRuntime, type SelfhostMcpTool } from '../selfhost/mcp'
 import { windowMcpConfig } from '../windowMcp'
 import { canonicalJson } from './audit'
 import { GptTransportError, type GptToolItem, type GptToolNamespace } from './transport'
@@ -66,11 +66,31 @@ async function ask(sessionId: string, name: string, description: string, signal:
   finally { signal.removeEventListener('abort', cancel) }
 }
 
+// Keep model-visible definitions only. Never retain clients, credentials or tool results.
+// Foreground and wake routes can be separate Next.js bundles within the same process.
+type ToolSnapshot = { digest: string; expires: number; json: string }
+const root = globalThis as typeof globalThis & { __gptToolSnapshots?: Map<string, ToolSnapshot> }
+const snapshots = root.__gptToolSnapshots ||= new Map<string, ToolSnapshot>()
+
+async function wakeDefinitions(key: string, overrides?: Record<string, boolean>): Promise<GptToolNamespace[]> {
+  const snapshot = snapshots.get(key)
+  if (!snapshot) return []
+  if (snapshot.expires > Date.now()) {
+    const config = await readExistingMcpConfig().catch(() => null)
+    if (config && snapshot.expires > Date.now() && mcpConfigDigest(windowMcpConfig(config, overrides)) === snapshot.digest) {
+      return JSON.parse(snapshot.json)
+    }
+  }
+  snapshots.delete(key)
+  return []
+}
+
 export async function openGptTools(sessionId: string, overrides: Record<string, boolean> | undefined,
-  signal: AbortSignal, options?: { background: boolean; wakeStateKey?: string }) {
-  const runtime = options?.background ? null : await createSelfhostMcpRuntime(signal, overrides, { interactive: true, sessionId })
+  signal: AbortSignal, options: { background: boolean; wakeStateKey?: string; personaId: string }) {
+  const key = JSON.stringify([sessionId, options.personaId])
+  const runtime = options.background ? null : await createSelfhostMcpRuntime(signal, overrides, { interactive: true, sessionId })
   const available = [...(runtime?.tools || [])]
-  if (options?.wakeStateKey) {
+  if (options.wakeStateKey) {
     const surface = agentWakeMcpModelSurface()
     const tool = surface.tools[0]
     available.push({ name: AGENT_WAKE_SDK_TOOL_NAME, remoteName: tool.name, serverName: surface.name,
@@ -92,8 +112,22 @@ export async function openGptTools(sessionId: string, overrides: Record<string, 
     groups.set(namespace, group)
     tools.set(name, tool)
   }
+  // Only the fresh wake tool is present in the background execution map above.
+  const namespaces = [...groups.values()]
+  if (options.background) {
+    namespaces.unshift(...await wakeDefinitions(key, overrides))
+  } else {
+    snapshots.delete(key)
+    if (runtime?.configDigest && runtime.tools.length) {
+      const json = JSON.stringify(namespaces.filter(group => group.name !== id('server', AGENT_WAKE_SERVER_NAME)))
+      if (Buffer.byteLength(json) <= 512 * 1024) {
+        if (snapshots.size >= 32) snapshots.delete(snapshots.keys().next().value!)
+        snapshots.set(key, { digest: runtime.configDigest, expires: Date.now() + 55 * 60_000, json })
+      }
+    }
+  }
   return {
-    namespaces: [...groups.values()],
+    namespaces,
     warnings: runtime?.warnings || [],
     close: async () => runtime?.close(),
     async execute(items: GptToolItem[], emit: (tool: CcToolEvent) => void): Promise<GptToolItem[]> {
@@ -136,7 +170,7 @@ export async function openGptTools(sessionId: string, overrides: Record<string, 
         if (overCallLimit) error = '本轮工具调用已达上限，未执行。'
         else if (!tool || !validNamespace) error = '此 MCP 工具未启用或不属于当前服务，未执行。'
         else if (!input) error = 'MCP 工具参数无效或过大，未执行。'
-        else if (options?.wakeStateKey && tool.name === AGENT_WAKE_SDK_TOOL_NAME) {
+        else if (options.wakeStateKey && tool.name === AGENT_WAKE_SDK_TOOL_NAME) {
           const reply = executeAgentWakeTool(options.wakeStateKey, input)
           status = reply.isError ? 'error' : 'completed'
           if (reply.isError) error = reply.content[0].text

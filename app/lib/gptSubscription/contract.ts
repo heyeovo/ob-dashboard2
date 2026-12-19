@@ -64,13 +64,14 @@ export function parseGptRequest(value: unknown): GptRequest {
   const b = value as Record<string, unknown>
   const allowed = new Set(['session_id', 'request_id', 'persona_id', 'text', 'expected_last_round_id',
     'model', 'mode', 'recall', 'include_daily_review', 'handoff_snapshot', 'attachment_ids', 'effort'])
-  if (Object.keys(b).some(key => !allowed.has(key))) throw new Error('GPT 首版仅支持文字聊天')
+  if (Object.keys(b).some(key => !allowed.has(key))) throw new Error('GPT 聊天请求含不支持的字段')
   for (const key of ['session_id', 'persona_id']) {
     if (typeof b[key] !== 'string' || !b[key].trim() || b[key].length > 200) throw new Error(`${key} 无效`)
   }
   if (typeof b.request_id !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(b.request_id)) throw new Error('request_id 无效')
-  if (b.attachment_ids !== undefined && (!Array.isArray(b.attachment_ids) || b.attachment_ids.length > 1
-    || b.attachment_ids.some(id => typeof id !== 'string' || !/^[a-f0-9]{32}$/.test(id)))) throw new Error('GPT 每轮只接受 1 个有效图片附件')
+  if (b.attachment_ids !== undefined && (!Array.isArray(b.attachment_ids) || b.attachment_ids.length > 4
+    || new Set(b.attachment_ids).size !== b.attachment_ids.length
+    || b.attachment_ids.some(id => typeof id !== 'string' || !/^[a-f0-9]{32}$/.test(id)))) throw new Error('GPT 每轮最多接受 4 个不同的有效图片附件')
   if (typeof b.text !== 'string' || (!b.text.trim() && !(b.attachment_ids as string[] | undefined)?.length)
     || new TextEncoder().encode(b.text).length > 500_000) throw new Error('请填写文字或添加图片；文字不能过长')
   if (!Number.isInteger(b.expected_last_round_id) || Number(b.expected_last_round_id) < 0) throw new Error('expected_last_round_id 无效')

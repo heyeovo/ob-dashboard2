@@ -8,7 +8,7 @@ export class GptTransportError extends Error {
     public action?: string, public status?: number, public officialRequestId?: string) { super(message); this.name = 'GptTransportError' }
 }
 export type GptImageContent = [{ type: 'input_text'; text: string },
-  { type: 'input_image'; image_url: string; detail: 'auto' }]
+  ...{ type: 'input_image'; image_url: string; detail: 'auto' }[]]
 export type GptInput = { role: 'assistant' | 'developer'; content: string }
   | { role: 'user'; content: string | GptImageContent }
 export type GptToolItem = Record<string, unknown> & { type: string }
@@ -61,12 +61,28 @@ export function actualUsage(value: unknown): GptUsage | null {
   return Object.values(result).some(value => value !== null) ? result : null
 }
 
-export async function streamGpt(input: GptModelInput & { request_id: string; step?: number },
-  signal: AbortSignal, onDelta: (text: string) => void): Promise<GptResult> {
-  const encoded = JSON.stringify(input)
-  if (new TextEncoder().encode(encoded).length >= 4 * 1024 * 1024 || input.input.length > 2000) {
+export const GPT_REQUEST_BYTES = 16 * 1024 * 1024
+
+export function checkGptInputSize(input: GptModelInput & { request_id: string; step?: number }) {
+  const bytes = Buffer.byteLength(JSON.stringify(input))
+  let imageBytes = 0
+  for (const message of input.input) {
+    if (!('role' in message) || message.role !== 'user' || !Array.isArray(message.content)) continue
+    for (const part of message.content) {
+      if (part.type === 'input_image') imageBytes += Buffer.byteLength(part.image_url)
+    }
+  }
+  if (bytes - imageBytes >= 4 * 1024 * 1024 - 1024 || input.input.length > 2000) {
     throw new GptTransportError('context_too_large', '上下文过长，请减少带入的日期或记忆')
   }
+  if (bytes >= GPT_REQUEST_BYTES - 1024) {
+    throw new GptTransportError('attachment_context_limit', '图片和上下文超过发送上限，请减少图片或换窗继续。')
+  }
+}
+
+export async function streamGpt(input: GptModelInput & { request_id: string; step?: number },
+  signal: AbortSignal, onDelta: (text: string) => void): Promise<GptResult> {
+  checkGptInputSize(input)
   const response = await gptGateway('responses', input, signal)
   if (!response.ok) {
     const value: unknown = await response.json().catch(() => null)

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { parseGptRequest } from '@/app/lib/gptSubscription/contract'
-import { actualUsage, GptTransportError, streamGpt } from '@/app/lib/gptSubscription/transport'
+import { actualUsage, checkGptInputSize, GptTransportError, streamGpt } from '@/app/lib/gptSubscription/transport'
 import { buildGptContext } from '@/app/lib/gptSubscription/context'
 import type { HavenConversationSession, HavenTurn } from '@/app/lib/havenTurns'
 import type { HavenPersona } from '@/app/lib/havenPersonas'
@@ -9,7 +9,18 @@ const request = { session_id: 's', persona_id: 'ombre', request_id: 'r', text: '
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs() })
 
 describe('GPT public contract', () => {
-  it('accepts text or one attachment ID and rejects unsupported options', () => {
+  it('allows four maximum-size images without raising the text budget', () => {
+    const url = 'data:image/jpeg;base64,' + Buffer.alloc(2 * 1024 * 1024).toString('base64')
+    const image = { type: 'input_image', image_url: url, detail: 'auto' } as const
+    const check = (text: string) => checkGptInputSize({
+      request_id: 'test', model: 'gpt-test', instructions: '',
+      input: [{ role: 'user', content: [{ type: 'input_text', text }, image, image, image, image] }],
+    })
+    expect(() => check('test')).not.toThrow()
+    expect(() => check('a'.repeat(4 * 1024 * 1024))).toThrow('上下文过长')
+  })
+
+  it('accepts text or up to four distinct attachment IDs and rejects unsupported options', () => {
     expect(parseGptRequest(request).request_id).toBe('r')
     for (const patch of [{ mode: 'work' }, { tools: [] }, { attachment_ids: ['a'] }, { recall: 'false' },
       { expected_last_round_id: '0' }, { request_id: 'bad.id' }, { model: '' }]) {
@@ -18,6 +29,9 @@ describe('GPT public contract', () => {
     expect(parseGptRequest({ ...request, attachment_ids: [] }).text).toBe('你好')
     const id = 'a'.repeat(32)
     expect(parseGptRequest({ ...request, text: '', attachment_ids: [id] }).attachment_ids).toEqual([id])
+    const ids = ['b', 'a', 'd', 'c'].map(c => c.repeat(32))
+    expect(parseGptRequest({ ...request, text: '', attachment_ids: ids }).attachment_ids).toEqual(ids)
+    expect(() => parseGptRequest({ ...request, attachment_ids: [...ids, 'e'.repeat(32)] })).toThrow()
     expect(() => parseGptRequest({ ...request, attachment_ids: [id, id] })).toThrow()
     expect(() => parseGptRequest({ ...request, text: '', attachment_ids: [] })).toThrow()
   })
@@ -97,7 +111,7 @@ describe('GPT context projection', () => {
     const input = { ...base, model: 'gpt-6.2-sol', rollingAppend: '固定背景'.repeat(1000),
       session: { ...session, rolling_context: { ...session.rolling_context, strategy: 'daily_rolling' as const } } }
     const chat = buildGptContext(input)
-    const image = buildGptContext({ ...input, mcpEnabled: true, image: { roundId: null, url: 'data:image/png;base64,AAAA' } })
+    const image = buildGptContext({ ...input, mcpEnabled: true, images: new Map([[null, ['data:image/png;base64,AAAA']]]) })
     const wake = buildGptContext({ ...input, wake: true })
     expect(chat.input[0].content).toContain(input.rollingAppend)
     expect(image.input[0]).toEqual(chat.input[0])
@@ -105,7 +119,8 @@ describe('GPT context projection', () => {
     expect(image.instructions).toContain('图片')
     expect(image.instructions).toContain('MCP')
     expect(image.input.at(-1)).toMatchObject({ role: 'user', content: [{ type: 'input_text' }, { type: 'input_image' }] })
-    expect(wake.instructions).toContain('主动唤醒')
+    expect(wake.instructions).toBe(chat.instructions)
+    expect(wake.input.at(-1)?.content).toContain('主动唤醒')
     expect(wake.input.at(-1)).toMatchObject({ role: 'developer', content: expect.stringContaining(base.text) })
     expect(() => buildGptContext({ ...input, modelContextLimit: 2000 })).toThrow('请换窗继续')
   })

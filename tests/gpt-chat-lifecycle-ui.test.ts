@@ -4,6 +4,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useGptChat } from '@/app/cc/useGptChat'
 import type { CcMessage } from '@/app/cc/types'
 
+const pictures = ['d', 'a', 'c', 'b'].map(key => ({ id: key.repeat(32), sessionId: 's',
+  filename: `${key}.png`, kind: 'image' as const, mimeType: 'image/png', byteSize: 10, sha256: key.repeat(64) }))
+
 function harness() {
   const messagesRef = { current: [] as CcMessage[] }
   const errors: string[] = []
@@ -40,6 +43,22 @@ describe('GPT browser lifecycle wiring', () => {
     expect(h.messages[0].attachments).toEqual([image])
   })
 
+  it.each(['HTTP 409', 'SSE'])('releases the pending draft after a %s image context rejection', async transport => {
+    const values = new Map<string, string>()
+    vi.stubGlobal('window', { sessionStorage: { getItem: (key: string) => values.get(key) || null,
+      setItem: (key: string, value: string) => values.set(key, value), removeItem: (key: string) => values.delete(key) } })
+    const error = { code: 'attachment_context_limit', message: '图片超出本轮上下文' }
+    vi.stubGlobal('fetch', vi.fn(async () => transport === 'HTTP 409'
+      ? Response.json({ error }, { status: 409 })
+      : new Response(`id: 1\nevent: error\ndata: ${JSON.stringify(error)}\n\n`, { headers: { 'Content-Type': 'text/event-stream' } })))
+    const h = harness()
+    h.options.setDraft = vi.fn()
+    await h.chat.send('比较', pictures)
+    expect(h.options.setDraft).toHaveBeenLastCalledWith('比较')
+    expect(h.errors.at(-1)).toBe(error.message)
+    expect(h.messages).toHaveLength(0)
+    expect(values.size).toBe(0)
+  })
   it('preserves the complete body and request ID on uncertain save retry', async () => {
     const bodies: string[] = []
     vi.stubGlobal('fetch', vi.fn(async (_url, init) => {
@@ -47,14 +66,14 @@ describe('GPT browser lifecycle wiring', () => {
       return Response.json({ error: { code: 'persistence_unknown', message: 'save unknown' } }, { status: 502 })
     }))
     const h = harness()
-    await h.chat.send('original text', [])
+    await h.chat.send('original text', pictures)
     const original = h.messages[1].gptRetryRequest!
     h.options.model = 'changed-model'
     h.options.lastRoundIdRef.current = 99
     await h.chat.send('different input', [], original)
     expect(bodies[1]).toBe(bodies[0])
     expect(JSON.parse(bodies[0])).toMatchObject({ text: 'original text', expected_last_round_id: 7,
-      model: 'chosen-model', include_daily_review: false, mode: 'chat' })
+      model: 'chosen-model', include_daily_review: false, mode: 'chat', attachment_ids: pictures.map(item => item.id) })
     expect(h.messages).toHaveLength(2)
   })
   it('network failure detaches without cancelling the server and blocks a new ID', async () => {
@@ -121,10 +140,11 @@ describe('GPT browser lifecycle wiring', () => {
       ? Response.json({ error: { code: 'persistence_unknown', message: 'save unknown' } }, { status: 502 })
       : Response.json({ ok: true, status: 'finished_without_turn' }))
     vi.stubGlobal('fetch', fetcher)
-    const first = harness(); await first.chat.send('original', [])
+    const first = harness(); await first.chat.send('', pictures)
     const original = first.messages[1].gptRetryRequest
     const reloaded = harness(); await reloaded.chat.recover()
     expect(reloaded.messages[1].gptRetryRequest).toEqual(original)
+    expect(reloaded.messages[0].attachments?.map(item => item.id)).toEqual(pictures.map(item => item.id))
     expect(fetcher.mock.calls[1][1].method).toBe('GET')
     await reloaded.chat.recover()
     expect(fetcher).toHaveBeenCalledTimes(2)

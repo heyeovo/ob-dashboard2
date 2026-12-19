@@ -53,7 +53,7 @@ export function useGptChat(options: Options) {
       if (request && response.status === 409) {
         const payload = await response.clone().json().catch(() => null)
         if (!isCurrent()) return
-        if (['attachment_unavailable', 'attachment_invalid', 'attachment_already_sent'].includes(payload?.error?.code)) {
+        if (['attachment_unavailable', 'attachment_invalid', 'attachment_already_sent', 'attachment_context_limit'].includes(payload?.error?.code)) {
           const storage = retryStorage()
           if (storage) clearGptRetryDraft(storage, o.sessionId, requestId)
           update(messages => messages.filter(message => message.requestId !== requestId))

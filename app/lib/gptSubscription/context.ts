@@ -60,32 +60,31 @@ function usesTurnScopedInstructions(model = '') {
 export function buildGptContext(input: {
   persona: HavenPersona; session: HavenConversationSession; history: HavenTurn[]
   rollingAppend: string; recall: string; text: string; now?: Date; mcpEnabled?: boolean; wake?: boolean
-  image?: { url: string; roundId: number | null }
+  images?: ReadonlyMap<number | null, string[]>
   model?: string
   modelContextLimit?: number | null
   toolDefinitions?: unknown
 }) {
   const persona = buildPersonaAppend(input.persona, input.session.prompt_module_overrides)
   const window = composeWindowPersonaAppend(persona, input.session, input.session.session_id, input.rollingAppend)
-  const capability = input.wake
-    ? '这是后台主动唤醒机会，用户没有发出新消息。你可以主动发一条消息；无需打扰时，回复 [agent_wake_noop]；希望消息低调送达时，把 [agent_wake_quiet] 放在正文开头。可用的工具以本轮提供的定义为准。'
-    : [
-      input.image ? '可读取本轮附带的一张用户图片。' : '',
-      input.mcpEnabled
-        ? '可以调用本轮提供的 MCP 工具。工具只有返回成功才算执行完成；写入结果未知时不要重试。'
-        : '当前线路仅提供文字回复。',
-    ].filter(Boolean).join(' ')
-  const imageRound = input.image?.roundId
-  const userContentWithImage = (text: string, roundId: number | null): string | GptImageContent =>
-    input.image && imageRound === roundId
-      ? [{ type: 'input_text', text: text.trim() ? text : '（用户发送了一张图片）' },
-        { type: 'input_image', image_url: input.image.url, detail: 'auto' }]
-      : text
+  const capability = [
+    input.images?.size ? '可读取用户消息附带的图片，图片按发送顺序排列。' : '',
+    input.mcpEnabled
+      ? '可以调用本轮提供的 MCP 工具。工具只有返回成功才算执行完成；写入结果未知时不要重试。'
+      : '当前线路仅提供文字回复。',
+  ].filter(Boolean).join(' ')
+  const userContentWithImages = (text: string, roundId: number | null): string | GptImageContent => {
+    const urls = input.images?.get(roundId)
+    if (!urls?.length) return text
+    return [{ type: 'input_text', text: text.trim() ? text : '（用户发送了图片）' },
+      ...urls.map(image_url => ({ type: 'input_image' as const, image_url, detail: 'auto' as const }))]
+  }
   const recalledCurrent = recallBlock(input.recall)
   const developerWindow = usesTurnScopedInstructions(input.model) ? window : ''
   const instructions = developerWindow ? capability : [window, capability].filter(Boolean).join('\n\n')
   const currentTime = beijingRuntimeContext(input.now)
-  const current = `${input.text}\n\n${currentTime}`
+  const wakeInstructions = '这是后台主动唤醒机会，用户没有发出新消息。你可以主动发一条消息；无需打扰时，回复 [agent_wake_noop]；希望消息低调送达时，把 [agent_wake_quiet] 放在正文开头。后台仅允许使用已提供的 ombre_agent_wake 唤醒工具，禁止调用其他工具。'
+  const current = `${input.wake ? wakeInstructions + '\n\n' : ''}${input.text}\n\n${currentTime}`
   const fixed = Math.ceil((estimateTokens(instructions) + estimateTokens(developerWindow) + estimateTokens(current)
     + estimateTokens(recalledCurrent) + estimateTokens(input.toolDefinitions ? JSON.stringify(input.toolDefinitions) : '')
     + 16 + (developerWindow ? 8 : 0) + (recalledCurrent ? 8 : 0)) * 1.05)
@@ -97,16 +96,13 @@ export function buildGptContext(input: {
     const recalled = recallBlock(turnRecall(turn))
     const userContent = turnUserContent(turn)
     const assistantContent = turnAssistantContent(turn)
-    const count = Number(Boolean(turn.user_text) || turn.round_id === imageRound) + Number(Boolean(assistantContent)) + Number(Boolean(recalled))
+    const count = Number(Boolean(turn.user_text) || input.images?.has(turn.round_id)) + Number(Boolean(assistantContent)) + Number(Boolean(recalled))
     const tokens = Math.ceil((estimateTokens(userContent) + estimateTokens(assistantContent)
       + estimateTokens(recalled) + 16) * 1.05)
     selected.push({ turn, recalled, userContent, assistantContent }); total += tokens; messages += count
   }
   if ((limit !== null && total >= limit) || messages > 2000) {
     throw new GptTransportError('context_window_full', '本窗口上下文已接近模型容量或达到消息数量限制，请换窗继续；没有裁剪或压缩历史。')
-  }
-  if (typeof imageRound === 'number' && !selected.some(({ turn }) => turn.round_id === imageRound)) {
-    throw new GptTransportError('attachment_context_limit', '历史图片超出本轮上下文，请重新选图发送')
   }
   const history: GptInput[] = []
   const sourceRounds: Array<number | null> = []
@@ -116,7 +112,7 @@ export function buildGptContext(input: {
   }
   for (const { turn, recalled, userContent, assistantContent } of selected) {
     if (recalled) history.push({ role: 'developer', content: recalled })
-    if (turn.user_text || turn.round_id === imageRound) history.push({ role: 'user', content: userContentWithImage(userContent, turn.round_id) })
+    if (turn.user_text || input.images?.has(turn.round_id)) history.push({ role: 'user', content: userContentWithImages(userContent, turn.round_id) })
     if (assistantContent) history.push({ role: 'assistant', content: assistantContent })
     for (let i = sourceRounds.length; i < history.length; i++) sourceRounds.push(turn.round_id)
   }
@@ -125,7 +121,7 @@ export function buildGptContext(input: {
     sourceRounds.push(null)
   }
   if (input.wake) history.push({ role: 'developer', content: current })
-  else history.push({ role: 'user', content: userContentWithImage(current, null) })
+  else history.push({ role: 'user', content: userContentWithImages(current, null) })
   sourceRounds.push(null)
   return { instructions, input: history, sourceRounds,
     auditParts: { persona, window, background: input.rollingAppend, capability, recall: recalledCurrent, current_text: input.text, current_time: currentTime },

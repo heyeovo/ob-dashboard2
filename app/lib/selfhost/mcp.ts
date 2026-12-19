@@ -1,5 +1,6 @@
 import { windowMcpConfig } from '@/app/lib/windowMcp'
 import 'server-only'
+import { createHash } from 'node:crypto'
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
@@ -34,7 +35,12 @@ export type SelfhostMcpCallResult = {
   persistedResult?: string
 }
 
+export function mcpConfigDigest(config: CcMcpConfig) {
+  return createHash('sha256').update(JSON.stringify(config)).digest('hex')
+}
+
 export type SelfhostMcpRuntime = {
+  configDigest?: string
   tools: SelfhostMcpTool[]
   warnings: Array<{ server: string; error: string }>
   callTool(call: SelfhostMcpCall, signal?: AbortSignal): Promise<SelfhostMcpCallResult>
@@ -162,6 +168,7 @@ export async function createSelfhostMcpRuntime(signal?: AbortSignal, overrides: 
   return {
     tools,
     warnings,
+    configDigest: mcpConfigDigest(config),
     configuredServer: name => connected.get(name)?.server,
     async callTool(call, callSignal) {
       const tool = tools.find(item => item.name === call.name)
