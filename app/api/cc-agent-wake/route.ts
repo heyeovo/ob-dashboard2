@@ -34,6 +34,7 @@ export async function PATCH(request: NextRequest) {
   if (action === 'cancel_next') changes = { next_agent_wake_at: '', wake_reason: '' }
   if (action === 'stop_all') {
     changes = {
+      wake_enabled: false,
       keepalive_enabled: false,
       keepalive_paused_until_user: false,
       agent_wake_enabled: false,
@@ -46,7 +47,8 @@ export async function PATCH(request: NextRequest) {
       followup_at: '',
       followup_source_turn_id: 0,
       followup_count: 0,
-      ...(laneId === GPT_ENGINE ? { long_silence_enabled: false, random_wake_enabled: false, heartbeat_enabled: false } : {}),
+      long_silence_enabled: false,
+      random_wake_enabled: false,
     }
   }
   if (Object.keys(changes).length === 0) return error('没有可保存的主动唤醒设置')
@@ -56,7 +58,7 @@ export async function PATCH(request: NextRequest) {
     expectedVersion: body?.expected_version == null ? undefined : Number(body.expected_version),
     changes,
   })
-  if (result.ok && action === 'stop_all' && laneId === GPT_ENGINE) {
+  if (result.ok && (action === 'stop_all' || changes.wake_enabled === false) && laneId === GPT_ENGINE) {
     const { stopGptBackgroundWake } = await import('@/app/lib/gptSubscription/runner')
     stopGptBackgroundWake(sessionId)
   }

@@ -27,14 +27,14 @@ const AGENT_WAKE_TOOL_INPUT = {
 }
 
 /** 可序列化的模型可见定义；新增同类内置 MCP 时也必须提供同样的 surface。 */
-export function agentWakeMcpModelSurface() {
+export function agentWakeMcpModelSurface(description = getAgentWakeToolDescription()) {
   return {
     name: AGENT_WAKE_SERVER_NAME,
     version: AGENT_WAKE_MCP_VERSION,
     alwaysLoad: true,
     tools: [{
       name: AGENT_WAKE_TOOL_NAME,
-      description: getAgentWakeToolDescription(),
+      description,
       alwaysLoad: true,
       inputSchema: z.toJSONSchema(z.object(AGENT_WAKE_TOOL_INPUT)),
     }],
@@ -60,6 +60,7 @@ export type AgentWakeAlarm = { alarm_id: string; at: string; reason: string }
 
 type AgentWakeTurnState = {
   mode: CcTurnExecutionMode
+  wakeMcpEnabled: boolean
   minMinutes: number
   followupMinMinutes: number
   scheduleEnabled: boolean
@@ -81,9 +82,11 @@ export function beginAgentWakeTurn(
   followupMinMinutes = 3,
   alarms: AgentWakeAlarm[] = [],
   followupAt = '',
+  wakeMcpEnabled = true,
 ): void {
   states.set(sessionId, {
     mode,
+    wakeMcpEnabled,
     minMinutes: Math.max(1, Math.min(10080, Math.round(minMinutes))),
     followupMinMinutes: Math.max(1, Math.min(60, Math.round(followupMinMinutes))),
     scheduleEnabled,
@@ -91,6 +94,11 @@ export function beginAgentWakeTurn(
     followup: followupAt ? { at: followupAt, reason: '' } : null,
     ops: [],
   })
+}
+
+export function wakeMcpDisabled(sessionId: string): boolean {
+  const state = states.get(sessionId)
+  return state?.mode === 'background' && !state.wakeMcpEnabled
 }
 
 export function endAgentWakeTurn(sessionId: string): AgentWakeDecision[] {

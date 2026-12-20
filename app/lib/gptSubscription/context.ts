@@ -59,7 +59,7 @@ function usesTurnScopedInstructions(model = '') {
 
 export function buildGptContext(input: {
   persona: HavenPersona; session: HavenConversationSession; history: HavenTurn[]
-  rollingAppend: string; recall: string; text: string; now?: Date; mcpEnabled?: boolean; wake?: boolean
+  rollingAppend: string; recall: string; text: string; now?: Date; mcpEnabled?: boolean; wake?: boolean; wakeInstructions?: string; wakeMcp?: boolean
   images?: ReadonlyMap<number | null, string[]>
   model?: string
   modelContextLimit?: number | null
@@ -83,7 +83,10 @@ export function buildGptContext(input: {
   const developerWindow = usesTurnScopedInstructions(input.model) ? window : ''
   const instructions = developerWindow ? capability : [window, capability].filter(Boolean).join('\n\n')
   const currentTime = beijingRuntimeContext(input.now)
-  const wakeInstructions = '这是后台主动唤醒机会，用户没有发出新消息。你可以主动发一条消息；无需打扰时，回复 [agent_wake_noop]；希望消息低调送达时，把 [agent_wake_quiet] 放在正文开头。后台仅允许使用已提供的 ombre_agent_wake 唤醒工具，禁止调用其他工具。'
+  const wakeInstructions = [
+    input.wakeInstructions || '这是后台主动唤醒机会，用户没有发出新消息。无需打扰时，回复 [agent_wake_noop]，可附 30 字内的短话。静默消息以 [agent_wake_quiet] 开头。',
+    input.wakeMcp ? '后台仅可执行已自动授权的工具，不等待人工批准。' : '后台仅允许使用已提供的 ombre_agent_wake 唤醒工具，禁止调用其他工具。',
+  ].join('\n')
   const current = `${input.wake ? wakeInstructions + '\n\n' : ''}${input.text}\n\n${currentTime}`
   const fixed = Math.ceil((estimateTokens(instructions) + estimateTokens(developerWindow) + estimateTokens(current)
     + estimateTokens(recalledCurrent) + estimateTokens(input.toolDefinitions ? JSON.stringify(input.toolDefinitions) : '')

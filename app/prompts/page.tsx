@@ -1,7 +1,8 @@
 'use client'
 
+import WakePromptEditor from '@/app/cc/WakePromptEditor'
 import SubpageBackButton from '@/app/components/SubpageBackButton'
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import Card from '../components/Card'
 import DetailPanel from '../components/DetailPanel'
 
@@ -17,15 +18,6 @@ type PromptItem = {
   runtime_layers: string[]
   model_hard_constraints: string
   server_validations: string[]
-}
-
-type WakePromptConfig = {
-  instructions: string
-  tool_description: string
-  default_instructions: string
-  default_tool_description: string
-  customized: boolean
-  updated_at: string
 }
 
 const PROMPT_META: Record<string, { label: string; description: string }> = {
@@ -285,130 +277,21 @@ export default function PromptsPage() {
 }
 
 function AgentWakePromptSection() {
-  const [config, setConfig] = useState<WakePromptConfig | null>(null)
-  const [instructions, setInstructions] = useState('')
-  const [toolDesc, setToolDesc] = useState('')
-  const [loading, setLoading] = useState(true)
-  const [busy, setBusy] = useState(false)
-  const [message, setMessage] = useState<{ type: 'ok' | 'error'; text: string } | null>(null)
-  const [collapsed, setCollapsed] = useState(false)
-
-  const load = useCallback(async () => {
-    setLoading(true)
-    try {
-      const res = await fetch('/api/cc-agent-wake-prompt', { cache: 'no-store' })
-      const data = await res.json()
-      if (!res.ok || !data.config) throw new Error(data.error || '读取失败')
-      setConfig(data.config)
-      setInstructions(data.config.instructions)
-      setToolDesc(data.config.tool_description)
-    } catch (e) {
-      setMessage({ type: 'error', text: e instanceof Error ? e.message : String(e) })
-    } finally {
-      setLoading(false)
-    }
-  }, [])
-
-  useEffect(() => { void load() }, [load])
-
-  const save = async () => {
-    if (!instructions.trim() || !toolDesc.trim()) {
-      setMessage({ type: 'error', text: '提示词和工具描述不能为空' })
-      return
-    }
-    setBusy(true); setMessage(null)
-    try {
-      const res = await fetch('/api/cc-agent-wake-prompt', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ instructions: instructions.trim(), tool_description: toolDesc.trim() }),
-      })
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.error || '保存失败')
-      setConfig(data.config)
-      setInstructions(data.config.instructions)
-      setToolDesc(data.config.tool_description)
-      setMessage({ type: 'ok', text: '已保存；空闲窗口下一句话会用新的顶层工具说明继续原会话' })
-    } catch (e) {
-      setMessage({ type: 'error', text: e instanceof Error ? e.message : String(e) })
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const reset = async () => {
-    if (!window.confirm('恢复主动唤醒提示词的系统默认版本？')) return
-    setBusy(true); setMessage(null)
-    try {
-      const res = await fetch('/api/cc-agent-wake-prompt', { method: 'DELETE' })
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.error || '恢复失败')
-      setConfig(data.config)
-      setInstructions(data.config.instructions)
-      setToolDesc(data.config.tool_description)
-      setMessage({ type: 'ok', text: '已恢复系统默认' })
-    } catch (e) {
-      setMessage({ type: 'error', text: e instanceof Error ? e.message : String(e) })
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  if (loading) return null
-  if (!config) return null
-
-  const dirtyInstructions = instructions !== config.instructions
-  const dirtyToolDesc = toolDesc !== config.tool_description
-  const dirty = dirtyInstructions || dirtyToolDesc
-
+  const [engine, setEngine] = useState<'cc' | 'gpt'>('cc')
   return (
-    <div className="mt-10 border-t border-[var(--color-border)] pt-8">
-      <div className="mb-4">
-        <h2 className="text-lg sm:text-2xl font-bold tracking-tight text-[var(--color-text-heading)]">CC 引擎提示词</h2>
-        <p className="text-[var(--color-text-tertiary)] text-xs sm:text-sm mt-1">Dashboard 本地存储 · 保存后重载顶层工具定义</p>
-      </div>
-      <Card variant="outline" padding="none" className="overflow-hidden">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 sm:px-6 py-4">
-          <button className="text-left flex-1" onClick={() => setCollapsed(!collapsed)}>
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-sm font-medium">主动唤醒</span>
-              <span className="text-2xs font-mono text-[var(--color-text-disabled)]">agent_wake_instructions</span>
-              <span className={`text-2xs px-2 py-0.5 rounded-full ${config.customized ? 'bg-[var(--color-primary-soft)] text-[var(--color-primary-hover)]' : 'bg-[var(--color-surface-secondary)] text-[var(--color-text-tertiary)]'}`}>
-                {config.customized ? '用户自定义' : '系统默认'}
-              </span>
-              {dirty && <span className="text-2xs text-[var(--color-primary)]">未保存</span>}
-            </div>
-            <p className="text-meta text-[var(--color-text-tertiary)] mt-1">两段内容会合并为 set_agent_wake 唯一的顶层工具 description，不再注入对话流</p>
-            {config.updated_at && <p className="text-2xs text-[var(--color-text-disabled)] mt-1">更新于 {config.updated_at}</p>}
-          </button>
-          <div className="flex gap-2 flex-wrap items-center">
-            {dirty && <button onClick={() => { setInstructions(config.instructions); setToolDesc(config.tool_description) }} className="text-xs px-3 py-1.5 border border-[var(--color-border)] rounded-lg">还原未保存修改</button>}
-            {config.customized && <button onClick={reset} disabled={busy} className="text-xs px-3 py-1.5 border border-[var(--color-border)] rounded-lg disabled:opacity-40">恢复系统默认</button>}
-            <button onClick={save} disabled={!dirty || busy} className="text-xs px-3 py-1.5 bg-[var(--color-primary)] text-[var(--color-on-primary)] rounded-lg disabled:opacity-40">{busy ? '处理中…' : '保存并生效'}</button>
-            <button onClick={() => setCollapsed(!collapsed)} className="text-xs text-[var(--color-text-disabled)]">{collapsed ? '▾' : '▴'}</button>
-          </div>
+    <section className="mt-10 border-t border-[var(--color-border)] pt-8">
+      <h2 className="text-lg font-bold mb-4">主动唤醒</h2>
+      <Card variant="outline" padding="md">
+        <div className="flex gap-1 rounded-xl p-1 bg-[var(--color-surface-secondary)] mb-4">
+          {(['cc', 'gpt'] as const).map(id => (
+            <button key={id} type="button" aria-pressed={engine === id} onClick={() => setEngine(id)}
+              className="min-h-11 flex-1 rounded-lg text-sm aria-pressed:bg-[var(--color-surface-elevated)] aria-pressed:text-[var(--color-primary)] aria-pressed:font-semibold">
+              {id === 'cc' ? 'Claude · CC' : 'GPT'}
+            </button>
+          ))}
         </div>
-        {message && <div className={`px-4 sm:px-6 pb-3 text-xs ${message.type === 'error' ? 'text-[var(--color-danger-strong)]' : 'text-[var(--color-digested)]'}`}>{message.text}</div>}
-        {!collapsed && <div className="px-4 sm:px-6 pb-5 border-t border-[var(--color-border-light)]">
-          <div className="mt-4 mb-2">
-            <div className="text-xs font-medium text-[var(--color-text-primary)]">Wake 行为说明</div>
-            <div className="text-2xs text-[var(--color-text-disabled)] mt-0.5">作为 set_agent_wake 顶层工具 description 的主体，始终位于固定工具前缀</div>
-          </div>
-          <textarea value={instructions} onChange={e => setInstructions(e.target.value)}
-            rows={Math.max(6, instructions.split('\n').length + 2)}
-            className="w-full text-xs font-mono bg-[var(--color-surface-secondary)] border border-[var(--color-border-subtle)] rounded-lg p-3 outline-none focus:border-[var(--color-primary)] resize-y leading-relaxed" />
-          <div className="text-2xs text-[var(--color-text-disabled)] mt-1.5 text-right">{instructions.length} 字符</div>
-
-          <div className="mt-4 mb-2">
-            <div className="text-xs font-medium text-[var(--color-text-primary)]">调用规则补充</div>
-            <div className="text-2xs text-[var(--color-text-disabled)] mt-0.5">接在同一个 set_agent_wake description 尾部，不会生成 server instructions</div>
-          </div>
-          <textarea value={toolDesc} onChange={e => setToolDesc(e.target.value)}
-            rows={Math.max(3, toolDesc.split('\n').length + 1)}
-            className="w-full text-xs font-mono bg-[var(--color-surface-secondary)] border border-[var(--color-border-subtle)] rounded-lg p-3 outline-none focus:border-[var(--color-primary)] resize-y leading-relaxed" />
-          <div className="text-2xs text-[var(--color-text-disabled)] mt-1.5 text-right">{toolDesc.length} 字符</div>
-        </div>}
+        {(['cc', 'gpt'] as const).map(id => <div key={id} hidden={engine !== id}><WakePromptEditor engine={id} /></div>)}
       </Card>
-    </div>
+    </section>
   )
 }

@@ -1,8 +1,13 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import Card from '@/app/components/Card'
+import DetailPanel from '@/app/components/DetailPanel'
+import WakePromptEditor from '@/app/cc/WakePromptEditor'
+import { fmt, KeepalivePreview, NOTE, WakeInterval, WakeRow, WakeSwitch } from './WakeSettingsRows'
+import WakeSettingsForm, { titles, type SaveWake, type WakePanel } from './WakeSettingsForm'
 import Link from 'next/link'
-import type { AgentWakeSchedule, HeartbeatPolicy, BarkNotificationConfig, BarkNotificationRecent } from '@/app/lib/havenTurns'
+import type { AgentWakeSchedule, BarkNotificationConfig, BarkNotificationRecent } from '@/app/lib/havenTurns'
 
 type Payload = { ok?: boolean; schedule?: AgentWakeSchedule; error?: string }
 type NotificationPayload = {
@@ -12,16 +17,8 @@ type NotificationPayload = {
   error?: string
 }
 
-const BUTTON = 'rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 py-1 text-2xs text-[var(--color-text-secondary)] disabled:cursor-not-allowed disabled:opacity-50'
-const ROW = 'flex items-center justify-between gap-3 py-2 text-meta'
-
-function fmt(value: string) {
-  if (!value) return '—'
-  const date = new Date(value)
-  return Number.isFinite(date.getTime())
-    ? date.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
-    : '—'
-}
+const CARD = 'divide-y divide-[var(--color-border-light)] px-3'
+const LABEL = 'mt-3 mb-1.5 text-meta font-medium text-[var(--color-text-heading)]'
 
 function notificationStatus(value: BarkNotificationRecent['status']) {
   return ({
@@ -33,305 +30,198 @@ function notificationStatus(value: BarkNotificationRecent['status']) {
   } as const)[value] || value
 }
 
-export default function CcAgentWakeSettings({ sessionId, laneId, busy, isGpt = false }: {
+type Props = {
   sessionId: string
   laneId: string
   busy: boolean
   isGpt?: boolean
-}) {
+}
+
+export default function CcAgentWakeSettings(props: Props) {
+  return <WakeSettings key={JSON.stringify([props.sessionId, props.laneId])} {...props} />
+}
+
+function WakeSettings({ sessionId, laneId, busy, isGpt = false }: Props) {
+  const query = new URLSearchParams({ session_id: sessionId, lane_id: laneId }).toString()
   const [schedule, setSchedule] = useState<AgentWakeSchedule | null>(null)
-  const latestSchedule = useRef<AgentWakeSchedule | null>(null)
-  const gptSaveQueue = useRef<Promise<void>>(Promise.resolve())
-  const [loading, setLoading] = useState(true)
+  const [notifications, setNotifications] = useState<NotificationPayload | null>(null)
+  const latest = useRef<AgentWakeSchedule | null>(null)
+  const queue = useRef(Promise.resolve(true))
   const [saving, setSaving] = useState(false)
+  const [pendingMinutes, setPendingMinutes] = useState<number | null>(null)
   const [error, setError] = useState('')
-  const [notificationReady, setNotificationReady] = useState(false)
-  const [notificationRecent, setNotificationRecent] = useState<BarkNotificationRecent | null>(null)
+  const [panel, setPanel] = useState<WakePanel | null>(null)
+  const [reload, setReload] = useState(0)
+  const engine = isGpt ? 'GPT' : 'CC'
 
-  const load = useCallback(async () => {
-    setLoading(true)
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    void readSchedule(query, signal).then(data => {
+      if (signal.aborted) return
+      latest.current = data
+      setSchedule(data)
+    }).catch(cause => { if (!signal.aborted) setError(cause.message || '读取失败') })
+    void fetch(`/api/cc-notifications?${query}`, { cache: 'no-store', signal }).then(async response => {
+      const data: NotificationPayload = await response.json()
+      if (!signal.aborted) setNotifications(response.ok ? data : { ok: false })
+    }).catch(() => { if (!signal.aborted) setNotifications({ ok: false }) })
+    return () => controller.abort()
+  }, [query, reload])
+
+  if (!schedule) return error ? <p role="alert" className="text-meta text-[var(--color-danger)]">
+    {error} <button type="button" className="min-h-11 underline" onClick={() => { setError(''); setReload(n => n + 1) }}>重试</button>
+  </p> : <p className={NOTE}>正在读取主动唤醒状态…</p>
+
+  const s = schedule
+  const save: SaveWake = async (changes, action = 'update') => {
+    if (busy && !(isGpt && action === 'stop_all')) return false
+    if (changes.keepalive_minutes !== undefined) setPendingMinutes(changes.keepalive_minutes)
+    else setSaving(true)
     setError('')
-    try {
-      const query = new URLSearchParams({ session_id: sessionId, lane_id: laneId })
-      const [response, notificationResponse] = await Promise.all([
-        fetch(`/api/cc-agent-wake?${query.toString()}`, { cache: 'no-store' }),
-        fetch(`/api/cc-notifications?${query.toString()}`, { cache: 'no-store' }),
-      ])
-      const [payload, notificationPayload] = await Promise.all([
-        response.json() as Promise<Payload>,
-        notificationResponse.json() as Promise<NotificationPayload>,
-      ])
-      if (!response.ok || !payload.ok || !payload.schedule) throw new Error(payload.error || '读取失败')
-      latestSchedule.current = payload.schedule
-      setSchedule(payload.schedule)
-      if (notificationResponse.ok && notificationPayload.ok && notificationPayload.config) {
-        setNotificationReady(notificationPayload.config.ready)
-        setNotificationRecent(notificationPayload.recent || null)
-      }
-    } catch (cause) {
-      setError((cause as Error).message || '读取失败')
-    } finally {
-      setLoading(false)
-    }
-  }, [laneId, sessionId])
-
-  useEffect(() => { void load() }, [load])
-
-  const save = async (changes: Record<string, unknown>, action = 'update') => {
-    if (!schedule) return
-    const patch = async (version: number) => {
-      const response = await fetch('/api/cc-agent-wake', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          session_id: sessionId, lane_id: laneId, expected_version: version, action, changes,
-        }),
-      })
-      return { response, payload: await response.json() as Payload }
-    }
-    const perform = async () => {
-      setError('')
+    // Leaving an input can queue a save immediately before a switch click.
+    const pending = queue.current.then(async () => {
       try {
-        let result = await patch((isGpt ? latestSchedule.current ?? schedule : schedule).schedule_version)
-        if (isGpt && result.response.status === 409) {
-          const query = new URLSearchParams({ session_id: sessionId, lane_id: laneId })
-          const response = await fetch(`/api/cc-agent-wake?${query.toString()}`, { cache: 'no-store' })
-          const fresh = await response.json() as Payload
-          if (response.ok && fresh.ok && fresh.schedule) result = await patch(fresh.schedule.schedule_version)
+        const patch = (version: number) => fetch('/api/cc-agent-wake', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            session_id: sessionId, lane_id: laneId,
+            expected_version: version, action, changes,
+          }),
+        })
+        const base = latest.current ?? s
+        let response = await patch(base.schedule_version)
+        if (response.status === 409) {
+          const fresh = await readSchedule(query)
+          latest.current = fresh
+          setSchedule(fresh)
+          // Retry unrelated scheduler updates, never replay a destructive action.
+          const keys = Object.keys(changes) as (keyof AgentWakeSchedule)[]
+          if (action === 'update' && keys.every(key => base[key] === fresh[key])) {
+            response = await patch(fresh.schedule_version)
+          }
+          if (response.status === 409) throw new Error('唤醒状态已更新，本次修改未保存，请核对后重试。')
         }
-        const { response, payload } = result
+        const payload = await response.json() as Payload
         if (!response.ok || !payload.ok || !payload.schedule) throw new Error(payload.error || '保存失败')
-        latestSchedule.current = payload.schedule
+        latest.current = payload.schedule
         setSchedule(payload.schedule)
+        return true
       } catch (cause) {
-        if (!isGpt) await load()
         setError((cause as Error).message || '保存失败')
+        return false
       }
-    }
-
-    setSaving(true)
-    if (!isGpt) {
-      try { await perform() } finally { setSaving(false) }
-      return
-    }
-    const pending = gptSaveQueue.current.then(perform)
-    gptSaveQueue.current = pending
-    await pending
-    if (gptSaveQueue.current === pending) setSaving(false)
+    })
+    queue.current = pending
+    const success = await pending
+    if (changes.keepalive_minutes !== undefined) setPendingMinutes(null)
+    if (queue.current === pending) setSaving(false)
+    return success
   }
-
-  if (loading) return <div className="text-meta text-[var(--color-text-tertiary)]">正在读取主动唤醒状态…</div>
-  if (!schedule) return <div className="text-meta text-[var(--color-danger)]">{error || '主动唤醒状态不可用'}</div>
-
-  return (
-    <div aria-busy={saving} className="space-y-3 text-meta text-[var(--color-text-secondary)]">
-      {!isGpt && <div className="rounded-[var(--radius-md)] border border-[var(--color-border-light)] bg-[var(--color-surface-secondary)] p-3 leading-relaxed">
-        只影响当前 CC 线路。暂停后，下一条用户消息或 Claude 正式主动消息会恢复固定保活；24 小时没有用户活动也会自动暂停，但不会删除 Claude 已安排的未来 wake。
+  const disabled = busy || saving
+  const stopDisabled = saving || (busy && !isGpt)
+  const recent = notifications?.recent
+  const ready = notifications?.ok && notifications.config?.ready
+  const close = () => { if (!saving) setPanel(null) }
+  function toggle(label: string, name: 'wake_enabled' | 'agent_wake_enabled' | 'keepalive_enabled' | 'conversation_silence_enabled'
+    | 'long_silence_enabled' | 'random_wake_enabled' | 'bark_notification_enabled' | 'wake_mcp_enabled') {
+    return <WakeSwitch label={label} checked={s[name]}
+      disabled={disabled || (name === 'bark_notification_enabled' && !ready)}
+      onChange={checked => void save(name === 'keepalive_enabled'
+        ? { keepalive_enabled: checked, keepalive_paused_until_user: false }
+        : { [name]: checked })} />
+  }
+  const failure = error && <p role="alert" className="py-2 text-note text-[var(--color-danger)]">{error}</p>
+  return <div aria-busy={saving || pendingMinutes !== null} className="wrap-anywhere text-meta text-[var(--color-text-secondary)]">
+    {!panel && error && <div className="sticky top-0 z-10 rounded-md bg-[var(--color-surface-elevated)] px-2">{failure}</div>}
+    <Card padding="none" className={CARD}>
+      <WakeRow icon="bell" label="允许主动唤醒" detail={'仅控制当前窗口的 ' + engine + ' 线路'}>
+        {toggle('允许主动唤醒', 'wake_enabled')}
+      </WakeRow>
+      <WakeRow icon="pen" label="唤醒提示词" detail={`适用于所有 ${engine} 窗口`} open={() => setPanel('prompt')} />
+    </Card>
+    {!s.wake_enabled && <p className={NOTE + ' mt-3 text-center'}>当前线路已暂停。重新开启时，已到期的闹钟可能立刻触发。</p>}
+    {s.wake_enabled && <>
+    <h3 className={LABEL}>缓存保活</h3>
+    <Card padding="none" className="px-3">
+      <WakeRow icon="clock" label="空闲后唤醒">{toggle('空闲后唤醒', 'keepalive_enabled')}</WakeRow>
+      {s.keepalive_enabled && <>
+        <KeepalivePreview schedule={s} disabled={disabled} pause={() => void save({ keepalive_paused_until_user: !s.keepalive_paused_until_user })} />
+        <WakeInterval minutes={pendingMinutes ?? s.keepalive_minutes} disabled={disabled || pendingMinutes !== null}
+          onSave={minutes => void save({ keepalive_minutes: minutes })} />
+        <p className={`${NOTE} mb-2`}>{s.keepalive_paused_until_user
+          ? '手聊或收到正式主动消息后恢复，其他唤醒照常。'
+          : '手聊和其他唤醒刷新后重新计时。保活会使用额度。'}</p>
+        <div className="border-t border-[var(--color-border-light)]">
+          <WakeRow icon="sliders" label="保活限制" open={() => setPanel('rules')}
+            detail={`今日 ${s.keepalive_count} / ${s.keepalive_daily_limit} 次${s.keepalive_sleep_enabled ? ' · 睡眠时段暂停' : ''}`} />
+        </div>
+      </>}
+      <details className={NOTE}>
+        <summary className="cursor-pointer py-3">保活状态 · {s.keepalive_paused_until_user ? '已暂停' : !s.keepalive_enabled ? '未开启' :
+          s.cache_keepalive_deadline ? '已安排' : '等待下次刷新'}</summary>
+        <p className="pb-3">最近计时起点 · {fmt(s.last_cache_refresh_at)}</p>
+      </details>
+    </Card>
+    <h3 className={LABEL}>其他唤醒方式</h3>
+    <Card padding="none" className={CARD}>
+      <WakeRow icon="spark" label="随机唤醒" detail="每天随机两次">{toggle('随机唤醒', 'random_wake_enabled')}</WakeRow>
+      <WakeRow icon="bell" label="自主闹钟" detail={s.next_agent_wake_at ? '下次 · ' + fmt(s.next_agent_wake_at) : '允许模型自行安排'} open={() => setPanel('alarm')}>
+        {toggle('自主闹钟', 'agent_wake_enabled')}
+      </WakeRow>
+      <WakeRow icon="chat" label="对话沉默检查" detail={`${s.silence_min_minutes}–${s.silence_max_minutes} 分钟`} open={() => setPanel('silence')}>
+        {toggle('对话沉默检查', 'conversation_silence_enabled')}
+      </WakeRow>
+      <WakeRow icon="moon" label="长沉默唤醒" detail={`${s.long_silence_first_hours}、${s.long_silence_second_hours} 小时后`} open={() => setPanel('long')}>
+        {toggle('长沉默唤醒', 'long_silence_enabled')}
+      </WakeRow>
+      <WakeRow icon="clock" label="主动追问" open={() => setPanel('follow')}
+        detail={`至少间隔 ${s.followup_min_minutes} 分钟，最多 ${s.followup_max_count} 次${s.agent_wake_enabled ? '' : ' · 已关闭'}`} />
+    </Card>
+    <h3 className={LABEL}>醒来之后</h3>
+    <Card padding="none" className={CARD}>
+      <WakeRow icon="tool" label="允许使用普通 MCP" detail="仅执行当前窗口自动允许的工具，不等待审批">
+        {toggle('允许使用普通 MCP', 'wake_mcp_enabled')}
+      </WakeRow>
+      <WakeRow icon="bell" label="Bark 推送" detail="静默留言仅进通知中心，跳过时不推送">
+        {toggle('Bark 推送', 'bark_notification_enabled')}
+      </WakeRow>
+      {!ready && <p className={`${NOTE} py-3`}>{!notifications ? '正在读取通知设置…' : !notifications.ok ? '通知设置读取失败' : <>
+        请先到 <Link href="/settings/notifications" className="underline">设置 → 通知</Link> 完成 Bark 配置。
+      </>}</p>}
+      {notifications?.ok && <div className={`${NOTE} py-3`}>
+        最近 Bark 推送 · {recent
+          ? `${notificationStatus(recent.status)} · ${recent.sent_count}/${recent.total_count} · ${fmt(recent.sent_at || recent.updated_at)}`
+          : '还没有发送记录'}
+        {recent?.last_error && <p className="text-[var(--color-danger)]">{recent.last_error}</p>}
       </div>}
+    </Card>
+    </>}
+    {s.last_error && <p className="mt-3 text-note text-[var(--color-danger)]">{s.last_error}</p>}
+    <p className={`${NOTE} mt-4 text-center`}>后台轮次上限 · 滚动 24 小时内 {s.background_turn_limit} 次</p>
+    <button type="button" className="min-h-11 w-full text-meta text-[var(--color-danger)] disabled:opacity-50"
+      disabled={stopDisabled} onClick={() => setPanel('stop')}>停止此线路的所有后台唤醒</button>
 
-      <div className="rounded-[var(--radius-md)] border border-[var(--color-border-light)] px-3">
-        <label className={ROW}>
-          <span>允许 {isGpt ? 'GPT' : 'Claude'} 主动唤醒</span>
-          <input type="checkbox" checked={schedule.agent_wake_enabled} disabled={saving || busy} onChange={event => void save({ agent_wake_enabled: event.target.checked })} />
-        </label>
-        {!isGpt && <label className={`${ROW} border-t border-[var(--color-border-light)]`}>
-          <span>缓存保活</span>
-          <input type="checkbox" checked={schedule.keepalive_enabled} disabled={saving || busy} onChange={event => void save({ keepalive_enabled: event.target.checked })} />
-        </label>}
-        <label className={`${ROW} border-t border-[var(--color-border-light)]`}>
-          <span>对话沉默检查</span>
-          <input type="checkbox" checked={schedule.conversation_silence_enabled} disabled={saving || busy} onChange={event => void save({ conversation_silence_enabled: event.target.checked })} />
-        </label>
-        <label className={`${ROW} border-t border-[var(--color-border-light)]`}>
-          <span>主动消息推送到 Bark</span>
-          <input type="checkbox" checked={schedule.bark_notification_enabled} disabled={(!isGpt && saving) || busy || !notificationReady} onChange={event => void save({ bark_notification_enabled: event.target.checked })} />
-        </label>
-        {!notificationReady ? (
-          <div className="border-t border-[var(--color-border-light)] py-2 text-2xs text-[var(--color-text-tertiary)]">
-            请先到 <Link href="/settings/notifications" className="underline">设置 → 通知</Link> 完成 Bark 配置。
-          </div>
-        ) : null}
-        {!isGpt && <div className={`${ROW} border-t border-[var(--color-border-light)]`}>
-          <span>暂停到下次对话活动</span>
-          <button className={BUTTON} disabled={saving || busy || schedule.keepalive_paused_until_user} onClick={() => void save({ keepalive_paused_until_user: true })}>
-            {schedule.keepalive_paused_until_user ? '已暂停' : '暂停'}
-          </button>
-        </div>}
-      </div>
-
-      <div className="rounded-[var(--radius-md)] border border-[var(--color-border-light)] px-3">
-        {!isGpt && <>
-        <div className={ROW}><span>Cache 状态</span><span>{schedule.cache_state}</span></div>
-        <div className={`${ROW} border-t border-[var(--color-border-light)]`}><span>最近 cache refresh</span><span>{fmt(schedule.last_cache_refresh_at)}</span></div>
-        <div className={`${ROW} border-t border-[var(--color-border-light)]`}><span>下一次固定保活</span><span>{schedule.keepalive_enabled ? fmt(schedule.cache_keepalive_deadline) : '未开启'}</span></div>
+    {panel && <DetailPanel open onClose={close} mode="modal" width="max-w-md">
+      <section role="dialog" aria-label={titles[panel]} className="wrap-anywhere">
+        <header className="mb-2 flex items-center justify-between gap-2">
+          <h2 className="text-note font-medium">{titles[panel]}</h2>
+          <button type="button" aria-label="关闭唤醒详情" disabled={saving} onClick={close} className="size-11 shrink-0 text-xl">×</button>
+        </header>
+        {panel === 'prompt' ? <WakePromptEditor engine={isGpt ? 'gpt' : 'cc'} /> : <>
+          {failure}
+          <WakeSettingsForm panel={panel} schedule={s} disabled={panel === 'stop' ? stopDisabled : disabled}
+            save={save} close={close} />
         </>}
-        <div className={`${ROW} border-t border-[var(--color-border-light)]`}><span>本轮沉默检查</span><span>{fmt(schedule.conversation_silence_check_at)}</span></div>
-      </div>
-
-      <div className="rounded-[var(--radius-md)] border border-[var(--color-border-light)] p-3">
-        <div className="font-medium text-[var(--color-text-heading)]">{isGpt ? 'GPT' : 'Claude'} 安排的下一次 wake</div>
-        <div className="mt-1 text-[var(--color-text-tertiary)]">
-          {schedule.next_agent_wake_at ? `${fmt(schedule.next_agent_wake_at)}${schedule.wake_reason ? ` · ${schedule.wake_reason}` : ''}${(schedule.alarms?.length || 0) > 1 ? ` · 共 ${schedule.alarms!.length} 条` : ''}` : '没有安排'}
-        </div>
-        {schedule.next_agent_wake_at ? (
-          <button className={`${BUTTON} mt-2`} disabled={saving || busy} onClick={() => void save({}, 'cancel_next')}>取消全部闹钟</button>
-        ) : null}
-        {schedule.followup_at ? (
-          <div className="mt-2 pt-2 border-t border-[var(--color-border-light)]">
-            <div className="text-2xs text-[var(--color-text-tertiary)]">Followup · {fmt(schedule.followup_at)} · 她回复后自动取消 · {schedule.followup_count ?? 0}/{schedule.followup_max_count ?? 3}</div>
-          </div>
-        ) : null}
-      </div>
-
-      <div className="rounded-[var(--radius-md)] border border-[var(--color-border-light)] p-3">
-        <div className="font-medium text-[var(--color-text-heading)]">最近 Bark 推送</div>
-        <div className="mt-1 text-[var(--color-text-tertiary)]">
-          {notificationRecent
-            ? `${notificationStatus(notificationRecent.status)} · ${notificationRecent.sent_count}/${notificationRecent.total_count} · ${fmt(notificationRecent.sent_at || notificationRecent.updated_at)}`
-            : '还没有发送记录'}
-        </div>
-        {notificationRecent?.last_error ? <div className="mt-1 text-[var(--color-danger)]">{notificationRecent.last_error}</div> : null}
-      </div>
-
-      <div className="rounded-[var(--radius-md)] border border-[var(--color-border-light)] p-3">
-        <div className="font-medium text-[var(--color-text-heading)]">时间策略</div>
-        <label className={`${ROW} mt-1`}>
-          <span>主动 wake 最短间隔</span>
-          <span><input className="w-16 rounded border border-[var(--color-border)] px-1.5 py-1 text-right" type="number" min={1} max={10080} value={schedule.agent_wake_min_minutes} disabled={saving || busy} onChange={event => setSchedule({ ...schedule, agent_wake_min_minutes: Number(event.target.value) })} onBlur={() => void save({ agent_wake_min_minutes: schedule.agent_wake_min_minutes })} /> 分钟</span>
-        </label>
-        <div className={`${ROW} border-t border-[var(--color-border-light)]`}>
-          <span>沉默检查时间范围</span>
-          <span className="flex items-center gap-1">
-            <input className="w-12 rounded border border-[var(--color-border)] px-1 py-1 text-right" type="number" min={1} max={1440} value={schedule.silence_min_minutes} disabled={saving || busy} onChange={event => setSchedule({ ...schedule, silence_min_minutes: Number(event.target.value) })} />
-            –
-            <input className="w-12 rounded border border-[var(--color-border)] px-1 py-1 text-right" type="number" min={1} max={1440} value={schedule.silence_max_minutes} disabled={saving || busy} onChange={event => setSchedule({ ...schedule, silence_max_minutes: Number(event.target.value) })} onBlur={() => void save({ silence_min_minutes: schedule.silence_min_minutes, silence_max_minutes: schedule.silence_max_minutes })} />
-            分钟
-          </span>
-        </div>
-        <div className={`${ROW} border-t border-[var(--color-border-light)]`}><span>后台 turn 上限</span><span>{schedule.background_turn_limit}/滚动 24h</span></div>
-        <label className={`${ROW} border-t border-[var(--color-border-light)]`}>
-          <span>Followup 最短间隔</span>
-          <span><input className="w-16 rounded border border-[var(--color-border)] px-1.5 py-1 text-right" type="number" min={1} max={60} value={schedule.followup_min_minutes ?? 3} disabled={saving || busy} onChange={event => setSchedule({ ...schedule, followup_min_minutes: Number(event.target.value) })} onBlur={() => void save({ followup_min_minutes: schedule.followup_min_minutes })} /> 分钟</span>
-        </label>
-        <label className={`${ROW} border-t border-[var(--color-border-light)]`}>
-          <span>Followup 最大追问次数</span>
-          <span><input className="w-16 rounded border border-[var(--color-border)] px-1.5 py-1 text-right" type="number" min={1} max={10} value={schedule.followup_max_count ?? 3} disabled={saving || busy} onChange={event => setSchedule({ ...schedule, followup_max_count: Number(event.target.value) })} onBlur={() => void save({ followup_max_count: schedule.followup_max_count })} /> 次</span>
-        </label>
-      </div>
-
-      {isGpt && <div className="rounded-[var(--radius-md)] border border-[var(--color-border-light)] px-3">
-          <label className={ROW}>
-            <span>长沉默唤醒</span>
-            <input type="checkbox" checked={schedule.long_silence_enabled} disabled={busy}
-              onChange={event => void save({ long_silence_enabled: event.target.checked })} />
-          </label>
-          <WakeHours label="第一次唤醒（小时）" hours={schedule.long_silence_first_hours ?? 2}
-            disabled={busy} onSave={hours => void save({ long_silence_first_hours: hours })} />
-          <WakeHours label="第二次唤醒（小时）" hours={schedule.long_silence_second_hours ?? 6}
-            disabled={busy} onSave={hours => void save({ long_silence_second_hours: hours })} />
-          <label className={`${ROW} border-t border-[var(--color-border-light)]`}>
-            <span>随机唤醒（每天两次）</span>
-            <input type="checkbox" checked={schedule.random_wake_enabled} disabled={busy}
-              onChange={event => void save({ random_wake_enabled: event.target.checked })} />
-          </label>
-      </div>}
-      {isGpt && <div className="rounded-[var(--radius-md)] border border-[var(--color-border-light)] px-3">
-        <label className={ROW}>
-          <span>低频心跳</span>
-          <input type="checkbox" checked={schedule.heartbeat_enabled ?? false} disabled={saving || busy}
-            onChange={event => void save({ heartbeat_enabled: event.target.checked })} />
-        </label>
-        {schedule.heartbeat_enabled && schedule.heartbeat_at ? (
-          <div className="pb-2 text-[var(--color-text-tertiary)]">下次心跳 · {fmt(schedule.heartbeat_at)}</div>
-        ) : null}
-        <HeartbeatSettings key={JSON.stringify(schedule.heartbeat_policy)} policy={schedule.heartbeat_policy}
-          disabled={saving || busy} onSave={policy => void save({ heartbeat_policy: policy })} />
-      </div>}
-      {schedule.last_error || error ? <div className="text-[var(--color-danger)]">{error || schedule.last_error}</div> : null}
-      <button
-        type="button"
-        className="w-full rounded-[var(--radius-md)] border border-[var(--color-danger-border)] bg-[var(--color-danger-bg)] px-3 py-2 text-meta text-[var(--color-danger)] disabled:opacity-50"
-        disabled={saving || (busy && !isGpt)}
-        onClick={() => { if (window.confirm('立即停止当前窗口的所有后台唤醒？')) void save({}, 'stop_all') }}
-      >
-        立即停止所有后台唤醒
-      </button>
-    </div>
-  )
+      </section>
+    </DetailPanel>}
+  </div>
 }
 
-function WakeHours({ label, hours, disabled, onSave }: {
-  label: string
-  hours: number
-  disabled: boolean
-  onSave: (hours: number) => void
-}) {
-  const [draft, setDraft] = useState(String(hours))
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  useEffect(() => { setDraft(String(hours)) }, [hours])
-  useEffect(() => () => clearTimeout(timer.current), [])
-
-  function commit(value: string) {
-    clearTimeout(timer.current)
-    timer.current = undefined
-    const number = Number(value)
-    if (!disabled && Number.isFinite(number) && number > 0 && number !== hours) onSave(number)
-  }
-
-  return <label className={`${ROW} border-t border-[var(--color-border-light)]`}>
-    <span>{label}</span>
-    <input type="number" inputMode="decimal" step="any" min={0}
-      value={draft} disabled={disabled}
-      aria-invalid={draft !== '' && !(Number.isFinite(Number(draft)) && Number(draft) > 0)}
-      className="w-24 rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-2 text-right text-body"
-      onChange={event => {
-        const value = event.target.value
-        setDraft(value)
-        clearTimeout(timer.current)
-        timer.current = setTimeout(() => commit(value), 450)
-      }}
-      onBlur={() => { if (timer.current) commit(draft) }} />
-  </label>
-}
-
-
-function HeartbeatSettings({ policy, disabled, onSave }: {
-  policy?: HeartbeatPolicy
-  disabled: boolean
-  onSave: (policy: HeartbeatPolicy) => void
-}) {
-  if (!policy) return null
-  const numberFields = [
-    ['min_minutes', '平时间隔下限（分钟）'],
-    ['max_minutes', '平时间隔上限（分钟）'],
-    ['sleep_min_minutes', '睡眠间隔下限（分钟）'],
-    ['sleep_max_minutes', '睡眠间隔上限（分钟）'],
-    ['daily_limit', '每天最多唤醒次数'],
-    ['avoid_minutes', '前后避让时长（分钟）'],
-  ] as const
-  const timeFields = [
-    ['sleep_start', '睡眠开始（北京时间）'],
-    ['sleep_end', '睡眠结束（北京时间）'],
-  ] as const
-  const inputClass = 'rounded border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-2 text-body'
-
-  return <form className="border-t border-[var(--color-border-light)] pb-3" onSubmit={event => {
-    event.preventDefault()
-    const form = new FormData(event.currentTarget)
-    const next = { ...policy }
-    for (const [name] of numberFields) next[name] = Number(form.get(name))
-    for (const [name] of timeFields) next[name] = String(form.get(name))
-    onSave(next)
-  }}>
-    <fieldset disabled={disabled}>
-      {timeFields.map(([name, label]) => <label className={ROW} key={name}>
-        {label}<input className={inputClass} type="time" name={name} defaultValue={policy[name]} required />
-      </label>)}
-      {numberFields.map(([name, label]) => <label className={ROW} key={name}>
-        {label}<input className={`${inputClass} w-24 text-right`} type="number" name={name}
-          min={name === 'avoid_minutes' ? 0 : 1} max={1440} defaultValue={policy[name]} required />
-      </label>)}
-      <button className={BUTTON} type="submit">保存心跳设置</button>
-    </fieldset>
-  </form>
+async function readSchedule(query: string, signal?: AbortSignal) {
+  const response = await fetch(`/api/cc-agent-wake?${query}`, { cache: 'no-store', signal })
+  const payload = await response.json() as Payload
+  if (!response.ok || !payload.ok || !payload.schedule) throw new Error(payload.error || '读取失败')
+  return payload.schedule
 }

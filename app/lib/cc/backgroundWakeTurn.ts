@@ -78,7 +78,7 @@ export async function runBackgroundWake(input: BackgroundWakeInput): Promise<Bac
   try {
     const loaded = await loadBackgroundTurnInputs(sessionId, true)
     if (loaded.engine === 'gpt_subscription') {
-      if (input.cause === 'cache_keepalive' || input.laneId !== 'gpt_subscription') {
+      if (input.laneId !== 'gpt_subscription') {
         return { status: 'superseded', reason: 'claimed_lane_is_not_active' }
       }
       const { runGptBackgroundWake } = await import('@/app/lib/gptSubscription/runner')
@@ -87,7 +87,7 @@ export async function runBackgroundWake(input: BackgroundWakeInput): Promise<Bac
         { requestId: input.wakeId })
       return gated.status === 'deferred' ? gated : gated.value
     }
-    if (GPT_WAKE_CAUSES.some(cause => cause === input.cause)) {
+    if (input.cause === 'agent_heartbeat' || (!input.laneId && GPT_WAKE_CAUSES.some(cause => cause === input.cause))) {
       return { status: 'superseded', reason: 'claimed_lane_is_not_active' }
     }
     const expectedLane = input.laneId?.trim() || ''

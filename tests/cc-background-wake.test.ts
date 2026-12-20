@@ -55,7 +55,7 @@ beforeEach(() => {
 })
 
 describe('Dashboard background wake runner', () => {
-  it.each(['agent_schedule', 'cache_keepalive'] as const)('saves the actual API lane and SDK session for %s', async cause => {
+  it.each(['agent_schedule', 'cache_keepalive', 'random_wake_first', 'long_silence_second'] as const)('saves the actual API lane and SDK session for %s', async cause => {
     const config = {
       laneId: 'api:a', cred: 'api', providerId: 'a', model: 'claude-test', mode: 'chat',
       effort: 'high', thinking: false, contextRevision: 7,

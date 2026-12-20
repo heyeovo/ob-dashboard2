@@ -86,6 +86,8 @@ for r in /workspace/dashboard /workspace/haven; do cd $r && git fetch -q --prune
 - 全站外观由 `AppearanceProvider` 即时预览并保存到 Haven，`RainLayer` 在效果开启时挂载；背景图和配置均以 Haven 为事实源，`localStorage` 仅镜像缓存。固定导航外框可用玻璃模糊，长列表卡片和聊天气泡不逐项模糊
 - Next.js 16 动态路由 params 是 Promise：`const { id } = await params`。这版 Next.js 有破坏性变更，写之前查 `node_modules/next/dist/docs/` 里的对应文档
 
+- 本窗口设置的主动唤醒页签按当前线路复用 `CcAgentWakeSettings`；窗口与全局提示词入口共用 `WakePromptEditor`，按引擎分别保存。
+
 ## cc 数据持久化（硬规矩）
 
 - 长期配置由 Haven 持久化，不得用 `process.cwd()`、`.data`、`/tmp` 或模块全局变量作唯一存储

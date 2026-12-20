@@ -221,7 +221,16 @@ export type AgentWakeSchedule = {
   profile_id: string
   session_id: string
   lane_id: string
+  wake_enabled: boolean
   keepalive_enabled: boolean
+  keepalive_minutes: number
+  keepalive_daily_limit: number
+  keepalive_idle_hours: number
+  keepalive_sleep_enabled: boolean
+  keepalive_sleep_start: string
+  keepalive_sleep_end: string
+  keepalive_count: number
+  wake_mcp_enabled: boolean
   keepalive_paused_until_user: boolean
   agent_wake_enabled: boolean
   conversation_silence_enabled: boolean

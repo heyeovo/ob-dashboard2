@@ -10,7 +10,7 @@ import { beginAgentWakeRun, getAgentWakeSchedule, getConversationSession, getTur
 import { type BackgroundWakeInput, type BackgroundWakeResult } from '../cc/backgroundWakeTurn'
 import { AGENT_WAKE_QUIET_MARKER, beginAgentWakeTurn, endAgentWakeTurn, parseAgentWakeNoop, parseAgentWakeQuiet,
   type AgentWakeDecision } from '../cc/agentWakeTool'
-import { refreshAgentWakePromptConfig } from '../cc/agentWakePrompt'
+import { currentWakePrompt, refreshAgentWakePromptConfig } from '../cc/agentWakePrompt'
 import { buildDisplaySegments } from '../cc/displaySegments'
 import { loadRollingWindowAppend } from '../cc/windowPrompt'
 import { createTurnBroadcast, finishTurn, publishTurn, turnStream, type TurnBroadcast } from '../cc/turnBroadcast'
@@ -240,14 +240,16 @@ async function generate(job: Job, prepared: {
     signal.throwIfAborted()
     sampleSilence = schedule?.conversation_silence_enabled === true
     if (schedule && (schedule.agent_wake_enabled || schedule.alarms?.length || schedule.followup_at)) {
-      await refreshAgentWakePromptConfig()
-      signal.throwIfAborted()
       wakeStateKey = `gpt:${job.owner}`
       beginAgentWakeTurn(wakeStateKey, job.wake ? 'background' : 'foreground',
         schedule.agent_wake_min_minutes, schedule.agent_wake_enabled, schedule.followup_min_minutes, schedule.alarms, schedule.followup_at)
     }
+    if (job.wake || wakeStateKey) await refreshAgentWakePromptConfig('gpt')
+    signal.throwIfAborted()
+    const wakePrompt = currentWakePrompt('gpt')
+    const wakeMcp = schedule?.wake_mcp_enabled === true
     toolRuntime = await openGptTools(request.session_id, prepared.session.mcp_overrides, signal,
-      { background: Boolean(job.wake), wakeStateKey, personaId: request.persona_id })
+      { background: Boolean(job.wake), wakeStateKey, wakeMcp, wakeDescription: wakePrompt.tool_description, personaId: request.persona_id })
     signal.throwIfAborted()
     for (const warning of toolRuntime.warnings) {
       const tool = { id: randomUUID(), name: `MCP · ${warning.server}`, status: 'error' as const, error: warning.error }
@@ -261,7 +263,7 @@ async function generate(job: Job, prepared: {
       throw new GptTransportError('unsupported_effort', '当前模型未确认支持所选力度，请刷新模型列表或选择上游默认力度。')
     }
     const assembled = buildGptContext({ ...prepared, recall: recalledText, text: request.text,
-      mcpEnabled: namespaces.length > 0, wake: Boolean(job.wake),
+      mcpEnabled: namespaces.length > 0, wake: Boolean(job.wake), wakeInstructions: wakePrompt.instructions, wakeMcp,
       modelContextLimit: capabilities?.contextWindow, toolDefinitions: namespaces })
     runtimeContext = assembled.auditParts.current_time
     context = assembled.context; send(job, 'context', context)
@@ -350,7 +352,8 @@ async function generate(job: Job, prepared: {
       turnKind: 'agent_wake' as const,
       laneId: GPT_ENGINE,
       agentWakeUpdate: {
-        model_activity_at: new Date().toISOString(),
+        model_activity_at: completedAt,
+        cache_refresh_at: completedAt,
         wake_cause: job.wake.cause,
         wake_ops: wakeOps,
         agent_wake: {
@@ -363,6 +366,7 @@ async function generate(job: Job, prepared: {
       laneId: GPT_ENGINE,
       agentWakeUpdate: {
         model_activity_at: completedAt,
+        cache_refresh_at: completedAt,
         arm_long_silence: Boolean(text.trim()),
         sample_silence: sampleSilence,
         wake_ops: wakeOps,

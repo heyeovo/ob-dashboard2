@@ -5,9 +5,11 @@ import { answerPermission, requestPermission } from '../ccChannel'
 import { builtInMcpPermissionForTool } from '../cc/builtInMcp'
 import { AGENT_WAKE_SERVER_NAME, AGENT_WAKE_SDK_TOOL_NAME, agentWakeMcpModelSurface, executeAgentWakeTool } from '../cc/agentWakeTool'
 import { loadMcpConfig, readExistingMcpConfig } from '../ccMcp'
-import { getConversationSession } from '../havenTurns'
+import { getAgentWakeSchedule, getConversationSession } from '../havenTurns'
 import { createSelfhostMcpRuntime, mcpConfigDigest, type SelfhostMcpRuntime, type SelfhostMcpTool } from '../selfhost/mcp'
 import { windowMcpConfig } from '../windowMcp'
+import { currentWakePrompt } from '../cc/agentWakePrompt'
+import { GPT_ENGINE } from './contract'
 import { canonicalJson } from './audit'
 import { GptTransportError, type GptToolItem, type GptToolNamespace } from './transport'
 
@@ -86,12 +88,13 @@ async function wakeDefinitions(key: string, overrides?: Record<string, boolean>)
 }
 
 export async function openGptTools(sessionId: string, overrides: Record<string, boolean> | undefined,
-  signal: AbortSignal, options: { background: boolean; wakeStateKey?: string; personaId: string }) {
+  signal: AbortSignal, options: { background: boolean; wakeMcp?: boolean; wakeDescription?: string; wakeStateKey?: string; personaId: string }) {
   const key = JSON.stringify([sessionId, options.personaId])
-  const runtime = options.background ? null : await createSelfhostMcpRuntime(signal, overrides, { interactive: true, sessionId })
+  const wakeOnly = options.background && !options.wakeMcp
+  const runtime = wakeOnly ? null : await createSelfhostMcpRuntime(signal, overrides, { interactive: true, sessionId })
   const available = [...(runtime?.tools || [])]
   if (options.wakeStateKey) {
-    const surface = agentWakeMcpModelSurface()
+    const surface = agentWakeMcpModelSurface(options.wakeDescription ?? currentWakePrompt('gpt').tool_description)
     const tool = surface.tools[0]
     available.push({ name: AGENT_WAKE_SDK_TOOL_NAME, remoteName: tool.name, serverName: surface.name,
       description: tool.description, input_schema: tool.inputSchema, builtIn: true, saveResults: true })
@@ -112,11 +115,11 @@ export async function openGptTools(sessionId: string, overrides: Record<string, 
     groups.set(namespace, group)
     tools.set(name, tool)
   }
-  // Only the fresh wake tool is present in the background execution map above.
+  // A disabled wake may reuse descriptions for prefix stability, never executors.
   const namespaces = [...groups.values()]
-  if (options.background) {
+  if (wakeOnly) {
     namespaces.unshift(...await wakeDefinitions(key, overrides))
-  } else {
+  } else if (!options.background) {
     snapshots.delete(key)
     if (runtime?.configDigest && runtime.tools.length) {
       const json = JSON.stringify(namespaces.filter(group => group.name !== id('server', AGENT_WAKE_SERVER_NAME)))
@@ -183,7 +186,11 @@ export async function openGptTools(sessionId: string, overrides: Record<string, 
             const permission = await livePermission(runtime, sessionId, tool, signal)
             signal.throwIfAborted()
             let allowed = permission === 'allow'
-            if (permission === 'ask') {
+            if (options.background && allowed) {
+              const latest = await getAgentWakeSchedule(sessionId, GPT_ENGINE, { signal })
+              allowed = latest.ok && latest.schedule?.wake_mcp_enabled === true && latest.schedule.wake_enabled !== false
+            }
+            if (permission === 'ask' && !options.background) {
               const decision = await ask(sessionId, tool.name, JSON.stringify(input, null, 2), signal)
               if (decision.behavior === 'deny') error = decision.message
               else allowed = await livePermission(runtime, sessionId, tool, signal) !== 'deny'

@@ -587,6 +587,7 @@ export async function runTurn(input: RunTurnInput): Promise<RunTurnResult> {
       wakeState.schedule?.followup_min_minutes || 3,
       wakeState.schedule?.alarms || [],
       turnKind === 'agent_wake' ? wakeState.schedule?.followup_at || '' : '',
+      wakeState.schedule?.wake_mcp_enabled === true,
     )
 
     // 10.4：跨引擎补齐与召回排除都以 Haven 为事实源。每轮重读，才能跨刷新、
@@ -1522,6 +1523,7 @@ export async function runTurn(input: RunTurnInput): Promise<RunTurnResult> {
           user_activity_at: new Date(startedAt).toISOString(),
           model_activity_at: modelRequestStartedAt ? new Date(modelRequestStartedAt).toISOString() : '',
           cache_refresh_at: confirmedCacheRefreshAt ? new Date(confirmedCacheRefreshAt).toISOString() : '',
+          arm_long_silence: !interrupted,
           sample_silence: !interrupted,
           silence_policy_version: 'conversation-silence-v1',
           wake_ops: wakeOps,

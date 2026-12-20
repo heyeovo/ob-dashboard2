@@ -199,6 +199,24 @@ describe('GPT runner', () => {
     return { servers, execute }
   }
 
+  it.each(['allow', 'ask', 'revoked'] as const)('gates keepalive MCP at execution time: %s', async policy => {
+    const input = { ...backgroundRequest(), cause: 'cache_keepalive' as const }
+    const { execute } = mockTools(policy === 'ask' ? 'ask' : 'allow')
+    f.schedule.mockResolvedValueOnce({ ok: true, schedule: { wake_mcp_enabled: true } })
+      .mockResolvedValue({ ok: true, schedule: { wake_mcp_enabled: policy !== 'revoked' } })
+    f.stream.mockImplementationOnce(async (body, _signal, delta) => {
+      expect(body.input.at(-1).output).toContain(policy === 'allow' ? 'fixture-37' : '未执行')
+      delta('[agent_wake_noop] ' + '短'.repeat(35))
+      return { usage: null }
+    })
+    expect(await runGptBackgroundWake(input, '<agent_wake/>')).toMatchObject({ status: 'completed' })
+    expect(execute).toHaveBeenCalledTimes(policy === 'allow' ? 1 : 0)
+    expect(f.stream.mock.calls[0][0].input.at(-1).content).toContain('30 字')
+    expect(f.persist.mock.calls[0][0].agentWakeUpdate).toMatchObject({
+      cache_refresh_at: expect.any(String), wake_cause: 'cache_keepalive', agent_wake: { status: '短'.repeat(30) },
+    })
+  })
+
   it('sends an approved result to the same model turn and never repeats the write on replay', async () => {
     const { execute } = mockTools('ask')
     f.stream.mockImplementationOnce(async (input, _signal, delta) => {
@@ -724,7 +742,7 @@ describe('GPT wake parity', () => {
     }))
   })
 
-  it.each(['agent_schedule', 'conversation_silence', 'agent_followup', 'agent_heartbeat'] as const)(
+  it.each(['agent_schedule', 'conversation_silence', 'agent_followup', 'agent_heartbeat', 'cache_keepalive'] as const)(
     'executes a classic %s and exposes only the existing wake tool in the background', async cause => {
       const input = { ...backgroundRequest(), cause }
       f.schedule.mockResolvedValue({ ok: true, schedule: { agent_wake_enabled: true } })
