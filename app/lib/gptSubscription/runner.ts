@@ -188,6 +188,10 @@ async function generate(job: Job, prepared: {
   let outcome: GptDone['outcome'] = 'failed'
   let completedAt: string | undefined
   let startedModel = false
+  const preparedAt = performance.now()
+  const preflightMs = Math.max(0, Date.now() - job.turn.startedAt)
+  let toolsAt = 0, toolsReadyAt = 0, catalogMs = 0, modelAt = 0
+  let stepsBeforeText = 0
   let recallData: Record<string, unknown> = {}
   let context: Record<string, unknown> = {}
   let runtimeContext: string | undefined
@@ -213,6 +217,17 @@ async function generate(job: Job, prepared: {
   const showDelta = (delta: string) => {
     outputBytes += Buffer.byteLength(delta)
     if (outputBytes > 1024 * 1024) throw new GptTransportError('output_too_large', '回复过长，已停止并保留已有内容')
+    if (!job.wake && !text && delta) {
+      const first = performance.now()
+      // Durations only. No request, session, account or content in diagnostics.
+      console.info('[gpt-first-text]', {
+        preflightMs, beforeToolsMs: Math.round(toolsAt - preparedAt),
+        toolsMs: Math.round(toolsReadyAt - toolsAt), catalogMs,
+        preparationMs: Math.round(modelAt - preparedAt),
+        streamToTextMs: Math.round(first - modelAt), stepsBeforeText,
+        totalMs: preflightMs + Math.round(first - preparedAt),
+      })
+    }
     text += delta
     const last = process.at(-1)
     if (last?.type === 'text') last.text += delta
@@ -246,16 +261,20 @@ async function generate(job: Job, prepared: {
       beginAgentWakeTurn(wakeStateKey, job.wake ? 'background' : 'foreground',
         schedule.agent_wake_min_minutes, schedule.agent_wake_enabled, schedule.followup_min_minutes, schedule.alarms, schedule.followup_at)
     }
+    toolsAt = performance.now()
     toolRuntime = await openGptTools(request.session_id, prepared.session.mcp_overrides, signal,
       { background: Boolean(job.wake), wakeStateKey, personaId: request.persona_id })
     signal.throwIfAborted()
+    toolsReadyAt = performance.now()
     for (const warning of toolRuntime.warnings) {
       const tool = { id: randomUUID(), name: `MCP · ${warning.server}`, status: 'error' as const, error: warning.error }
       showTool({ ...tool, status: 'running' })
       showTool(tool)
     }
     const namespaces = toolRuntime?.namespaces || []
+    const catalogAt = performance.now()
     const capabilities = await getGptModelCapabilities(prepared.model, signal)
+    catalogMs = Math.round(performance.now() - catalogAt)
     const effort = request.effort ?? prepared.session.gpt_subscription_overrides?.effort ?? ''
     if (effort && !capabilities?.reasoningEfforts?.includes(effort)) {
       throw new GptTransportError('unsupported_effort', '当前模型未确认支持所选力度，请刷新模型列表或选择上游默认力度。')
@@ -274,8 +293,10 @@ async function generate(job: Job, prepared: {
     if (!audit.ok) throw new GptTransportError(audit.code || 'audit_persistence_failed', '发送前审计记录未保存，本轮尚未发送', true)
     job.abort.signal.throwIfAborted()
     startedModel = true
+    modelAt = performance.now()
     for (let step = 0; ; step++) {
       signal.throwIfAborted()
+      stepsBeforeText = step
       const result = await streamGpt({ ...modelInput, request_id: request.request_id, ...(step ? { step } : {}) },
         signal, showDelta)
       usage = step ? addUsage(usage, result.usage) : result.usage
@@ -433,7 +454,7 @@ export async function startGptTurn(request: GptRequest, signal: AbortSignal): Pr
     if (!initialized.ok || !initialized.session) throw gptError(request.request_id, 'haven_session_failed', '窗口设置已变化或无法保存，请刷新后重试', 'preflight', true)
     const session = initialized.session
     const rolling = session.rolling_context.strategy === 'daily_rolling'
-      ? await loadRollingWindowAppend(request.session_id, session, sessionResult.contextDays, { includeRooms: false })
+      ? await loadRollingWindowAppend(request.session_id, session, sessionResult.contextDays, { includeRooms: false, loadedTurns: history.turns })
       : { content: '', history: history.turns, pinnedBucketIds: [] }
     // Session/rolling preparation failures must not consume non-repeatable admission.
     // Keep admission immediately before handing off generation; an admitted request
@@ -574,7 +595,7 @@ export async function runGptBackgroundWake(input: BackgroundWakeInput, text: str
     const persona = await getPersona(session.persona_id, { signal: abort.signal })
     if (!persona.ok || !persona.persona) return { status: 'failed', error: '读取 GPT 窗口的协作者失败' }
     const rolling = session.rolling_context?.strategy === 'daily_rolling'
-      ? await loadRollingWindowAppend(sessionId, session, sessionResult.contextDays, { includeRooms: false })
+      ? await loadRollingWindowAppend(sessionId, session, sessionResult.contextDays, { includeRooms: false, loadedTurns: history.turns })
       : { content: '', history: history.turns, pinnedBucketIds: [] }
     abort.signal.throwIfAborted()
     let images: Awaited<ReturnType<typeof resolveGptImages>>
