@@ -197,7 +197,7 @@ export async function loadRollingWindowAppend(
   sessionId: string,
   session: FixedWindowSource,
   days: ConversationContextDay[],
-  options: { upToTurnId?: number; logDiagnostics?: boolean; persistPinnedSnapshot?: boolean; includeRooms?: boolean } = {},
+  options: { loadedTurns?: HavenTurn[]; upToTurnId?: number; logDiagnostics?: boolean; persistPinnedSnapshot?: boolean; includeRooms?: boolean } = {},
 ): Promise<{
   content: string
   history: HavenTurn[]
@@ -223,9 +223,9 @@ export async function loadRollingWindowAppend(
     .filter(day => day.turn_count > 0 && (modes[day.day] || 'raw') === 'raw')
     .map(day => day.day)
   const [turnResult, bucketPayload, journalPayload] = await Promise.all([
-    rawDays.length > 0
-      ? listAllTurns(sessionId, { chatDays: rawDays, includeRaw: true })
-      : Promise.resolve({ ok: true, turns: [], error: '' }),
+    options.loadedTurns !== undefined || !rawDays.length
+      ? Promise.resolve({ ok: true, turns: options.loadedTurns ?? [], error: '' })
+      : listAllTurns(sessionId, { chatDays: rawDays, includeRaw: true }),
     getBuckets(true),
     selectedJournalIds !== null && selectedJournalIds !== undefined && selectedJournalIds.length > 0
       ? getJournals()

@@ -73,6 +73,24 @@ beforeEach(() => {
 afterEach(() => { resetServerDrainForTests(); vi.useRealTimers(); vi.unstubAllEnvs(); vi.unstubAllGlobals() })
 
 describe('GPT runner', () => {
+  it('emits numeric server timings once at first text, without identifiers or content', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+    try {
+      session.rolling_context = { strategy: 'daily_rolling' }
+      f.stream.mockImplementationOnce(async (_input, _signal, delta) => {
+        delta('first'); delta('second')
+        return { usage: null }
+      })
+      const response = await startGptTurn(request(), new AbortController().signal)
+      expect(await response.text()).toContain('event: done')
+      expect(f.rolling.mock.calls[0][3].loadedTurns).toEqual([])
+      const timings = info.mock.calls.filter(([tag]) => tag === '[gpt-first-text]')
+      expect(timings).toHaveLength(1)
+      expect(timings[0][1]).toMatchObject({ stepsBeforeText: 0, totalMs: expect.any(Number) })
+      expect(Object.values(timings[0][1]).every(Number.isFinite)).toBe(true)
+    } finally { info.mockRestore() }
+  })
+
   it('forwards reasoning effort and records final-call occupancy rather than cumulative cost', async () => {
     f.capabilities.mockResolvedValue({ slug: 'gpt-test', contextWindow: 400_000, reasoningEfforts: ['high'] })
     f.stream.mockImplementationOnce(async (input, _signal, delta) => {
@@ -557,7 +575,7 @@ describe('GPT runner', () => {
   it('rolling context uses revision-selected history, exclusions, and omits rooms', async () => {
     session.rolling_context = { strategy: 'daily_rolling' }
     await (await POST(http(request()))).text()
-    expect(f.rolling.mock.calls[0][3]).toEqual({ includeRooms: false })
+    expect(f.rolling.mock.calls[0][3]).toEqual({ includeRooms: false, loadedTurns: [] })
     expect(f.recall.mock.calls[0][1].excludeIds).toEqual(['excluded', 'pinned'])
     expect(f.stream.mock.calls[0][0].instructions).toContain('钉选与回顾')
   })
