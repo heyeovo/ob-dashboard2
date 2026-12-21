@@ -346,6 +346,7 @@ async function generate(job: Job, prepared: {
     gpt_runtime_context: runtimeContext,
     ...(request.attachment_ids?.length ? { gpt_attachment_ids: request.attachment_ids } : {}),
     outcome, stop_reason: outcome, usage, response_id: responseId, official_request_id: officialRequestId,
+    ...(noop ? { gpt_noop_history: true } : {}),
     display_segments: job.wake ? buildDisplaySegments(visibleText) : undefined,
     recall: recallData, context, generation_error: job.generationError,
     ...(savedTools.length ? { tools: savedTools, process: savedProcess } : {}) }

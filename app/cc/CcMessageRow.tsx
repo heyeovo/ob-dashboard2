@@ -377,6 +377,12 @@ export default function CcMessageRow({
           </div>
         ) : null}
         {usage && usageOpen ? <UsageDetails usage={usage} /> : null}
+        {gpt && showTokenInfo ? (
+          <div className="mt-1 flex items-center text-meta text-[var(--color-text-tertiary)]">
+            <GptUsageTokenButton usage={message.gptUsage} onClick={() => setUsageOpen(open => !open)} />
+          </div>
+        ) : null}
+        {gpt && showTokenInfo && usageOpen ? <CcGptUsage usage={message.gptUsage} elapsedMs={message.gptElapsedMs} /> : null}
       </div>
     )
   }

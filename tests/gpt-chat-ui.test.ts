@@ -142,3 +142,16 @@ describe('GPT UI request and recovery contract', () => {
     expect(h.messages[1].gptElapsedMs).toBeNull()
   })
 })
+
+it('shows GPT noop status and usage once on the wake row without an empty reply', () => {
+  const row = turn('completed', '')
+  row.turn_kind = 'agent_wake'
+  row.user_text = ''
+  row.raw_json = JSON.stringify({ ...JSON.parse(row.raw_json!), agent_wake: { outcome: 'noop', status: '在忙' } })
+  expect(turnsToMessages([row])).toMatchObject([{ role: 'system', engine: 'gpt_subscription',
+    wakeEvent: { status: '在忙' }, gptUsage: { total_tokens: 5 } }])
+  row.assistant_text = 'hello'
+  row.raw_json = JSON.stringify({ ...JSON.parse(row.raw_json), agent_wake: { delivery: 'quiet' } })
+  expect(turnsToMessages([row])).toMatchObject([{ role: 'system', wakeEvent: { delivery: 'quiet' } },
+    { role: 'assistant', text: 'hello', gptUsage: { total_tokens: 5 } }])
+})

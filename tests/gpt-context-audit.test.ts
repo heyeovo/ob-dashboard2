@@ -147,3 +147,17 @@ describe('GPT context evidence', () => {
     expect(html).not.toContain('Claude 工具')
   })
 })
+
+it.each([true, false])('retains noop as assistant history for wake=%s', wake => {
+    const persona = { base_prompt: '固定人设', purpose: '', memory_entries: [], prompt_modules: [] } as unknown as HavenPersona
+    const session = { session_id: 's', persona_id: 'ombre', prompt_module_overrides: {}, context_revision: 0,
+      rolling_context: { strategy: 'fixed_window' }, daily_review_enabled: false, handoff_snapshot: {} } as unknown as HavenConversationSession
+    const context = buildGptContext({ persona, session, history: [{
+      round_id: 1, source: 'gpt_subscription', turn_kind: 'agent_wake', user_text: '', assistant_text: '',
+      raw_json: JSON.stringify({ agent_wake: { outcome: 'noop', status: '旧原因' } }) } as HavenTurn,
+      { round_id: 2, source: 'gpt_subscription',
+      turn_kind: 'agent_wake', user_text: '', assistant_text: '',
+      raw_json: JSON.stringify({ gpt_noop_history: true, agent_wake: { outcome: 'noop', status: '在忙' } }) } as HavenTurn],
+      rollingAppend: '', recall: '', text: 'now', wake })
+    expect(context.input[0]).toEqual({ role: 'assistant', content: '[agent_wake_noop] 在忙' })
+})

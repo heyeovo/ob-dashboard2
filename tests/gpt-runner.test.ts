@@ -702,6 +702,7 @@ describe('GPT background wake', () => {
         wake_id: input.wakeId, ...(delivery === 'quiet' ? { delivery: 'quiet' } : {}),
       }) }),
     }))
+    expect(f.persist.mock.calls[0][0].raw.gpt_noop_history).toBe(delivery === 'noop' ? true : undefined)
     if (delivery === 'noop') expect(f.persist.mock.calls[0][0].agentWakeUpdate.agent_wake).not.toHaveProperty('delivery')
     expect(f.patch).not.toHaveBeenCalled()
   })

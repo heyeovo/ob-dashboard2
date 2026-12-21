@@ -335,11 +335,31 @@ export function parseTurnRaw(rawJson: string | undefined): {
     return []
   })
   const displaySegments = normalizeDisplaySegments(raw.display_segments)
+  const rawWake = raw.agent_wake && typeof raw.agent_wake === 'object'
+    ? raw.agent_wake as Record<string, unknown>
+    : null
+  const rawNextWake = raw.next_wake && typeof raw.next_wake === 'object'
+    ? raw.next_wake as Record<string, unknown>
+    : null
+  const wake = {
+    agentWake: rawWake
+      ? {
+          cause: String(rawWake.cause || 'cache_keepalive'),
+          at: String(rawWake.at || ''),
+          status: String(rawWake.status || '').trim() || undefined,
+          delivery: rawWake.delivery === 'quiet' || rawWake.delivery === 'loud' ? rawWake.delivery as 'quiet' | 'loud' : undefined,
+        }
+      : null,
+    wakeOps: parseWakeOps(raw.wake_ops),
+    nextWake: rawNextWake && typeof rawNextWake.at === 'string' && rawNextWake.at
+      ? { at: rawNextWake.at, reason: String(rawNextWake.reason || '') }
+      : null,
+  }
   if (raw.engine === 'gpt_subscription') {
     const outcome = raw.outcome === 'completed' ? 'completed' : raw.outcome === 'cancelled' ? 'cancelled' : 'failed'
     const error = raw.generation_error && typeof raw.generation_error === 'object'
       ? raw.generation_error as Record<string, unknown> : null
-    return { ...empty, engine: 'gpt_subscription', model: typeof raw.model === 'string' ? raw.model : '',
+    return { ...empty, ...wake, engine: 'gpt_subscription', model: typeof raw.model === 'string' ? raw.model : '',
       tools, process, displaySegments: displaySegments?.segments || null,
       gptUsage: normalizeGptUsage(raw.usage), gptOutcome: outcome, interrupted: outcome !== 'completed',
       gptContext: normalizeGptContext(raw.context), gptElapsedMs: normalizeGptElapsed(raw.elapsed_ms),
@@ -347,12 +367,6 @@ export function parseTurnRaw(rawJson: string | undefined): {
         ? gptErrorNote({ message: error.message, action: typeof error.action === 'string' ? error.action : undefined }) : undefined,
       recall: normalizeRecall(raw.recall, true) }
   }
-  const rawWake = raw.agent_wake && typeof raw.agent_wake === 'object'
-    ? raw.agent_wake as Record<string, unknown>
-    : null
-  const rawNextWake = raw.next_wake && typeof raw.next_wake === 'object'
-    ? raw.next_wake as Record<string, unknown>
-    : null
   return {
     thinking: typeof raw.thinking === 'string' ? raw.thinking : '',
     tools,
@@ -386,18 +400,7 @@ export function parseTurnRaw(rawJson: string | undefined): {
         })
       : [],
     displaySegments: displaySegments?.segments || null,
-    agentWake: rawWake
-      ? {
-          cause: String(rawWake.cause || 'cache_keepalive'),
-          at: String(rawWake.at || ''),
-          status: String(rawWake.status || '').trim() || undefined,
-          delivery: rawWake.delivery === 'quiet' || rawWake.delivery === 'loud' ? rawWake.delivery : undefined,
-        }
-      : null,
-    wakeOps: parseWakeOps(raw.wake_ops),
-    nextWake: rawNextWake && typeof rawNextWake.at === 'string' && rawNextWake.at
-      ? { at: rawNextWake.at, reason: String(rawNextWake.reason || '') }
-      : null,
+    ...wake,
   }
 }
 
@@ -529,6 +532,15 @@ export function turnsToMessages(turns: HavenTurnRow[]): CcMessage[] {
         }
       : null
     if (wakeEvent) out.push(wakeEvent)
+    if (wakeEvent && extra.engine === 'gpt_subscription' && !assistantText?.trim()
+      && extra.gptOutcome === 'completed' && !extra.tools.length) {
+      wakeEvent.engine = extra.engine
+      wakeEvent.gptUsage = extra.gptUsage
+      wakeEvent.gptElapsedMs = extra.gptElapsedMs
+      wakeEvent.nextWake = extra.nextWake || undefined
+      wakeEvent.wakeOps = extra.wakeOps
+      continue
+    }
     const attachments: CcAttachment[] = (t.attachments || []).map(item => {
       const kind = item.kind === 'file' ? 'file' : 'image'
       return {
