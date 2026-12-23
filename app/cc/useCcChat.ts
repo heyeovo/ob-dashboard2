@@ -180,6 +180,7 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
   const [messages, setMessages] = useState<CcMessage[]>([])
   const [handoffTranscript, setHandoffTranscript] = useState('')
   const [isRolling, setIsRolling] = useState(false)
+  const [wakeFailure, setWakeFailure] = useState<{ session: string; kind: 'quota' | 'failed' } | null>(null)
   const [historyLoading, setHistoryLoading] = useState(false)
   const [earlierHistoryLoading, setEarlierHistoryLoading] = useState(false)
   const [historyBeforeId, setHistoryBeforeId] = useState<number | null>(null)
@@ -552,7 +553,12 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
         { cache: 'no-store' },
       )
       const payload = await response.json()
-      if (!response.ok || !payload.ok || !Array.isArray(payload.turns) || payload.turns.length === 0) return
+      if (!response.ok || !payload.ok || !Array.isArray(payload.turns) || currentSessionRef.current !== sessionId) return
+      const kind = payload.session?.gpt_wake_failure
+      setWakeFailure(previous => kind === 'quota' || kind === 'failed'
+        ? previous?.session === sessionId && previous.kind === kind ? previous : { session: sessionId, kind }
+        : null)
+      if (payload.turns.length === 0) return
       const turns = payload.turns as HavenTurnRow[]
       const incoming = turnsToMessages(turns).map(message => (
         message.role === 'assistant' && (message.displaySegments?.length || 0) > 1
@@ -955,6 +961,8 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
           const restoredPick = restoredEffectiveEngine === 'selfhost' ? restoredSelfhostPick : restoredCcPick
           const restoredAt = Date.now()
 
+          const kind = data.session?.gpt_wake_failure
+          setWakeFailure(kind === 'quota' || kind === 'failed' ? { session: nextId, kind } : null)
           setMessages(restoredMessages)
           setHandoffTranscript(restoredHandoffTranscript)
           setHistoryBeforeId(restoredHistoryBeforeId)
@@ -1551,7 +1559,7 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
     setMessages, setSending, setError, setDraft,
     requestContext: () => ({ include_daily_review: dailyReviewEnabledRef.current,
       ...(handoffRef.current ? { handoff_snapshot: handoffRef.current.snapshot } : {}) }),
-    accepted: () => { handoffRef.current = null }, saved: () => { void refreshSessions() },
+    accepted: () => { handoffRef.current = null; setWakeFailure(null) }, saved: () => { void refreshSessions() },
     attention: () => { void gptAccount.reload() },
     refreshPermissions: () => { void refreshPending() },
   })
@@ -2384,6 +2392,7 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
     sessionActionNote,
     sessionTitle,
     activeSessionSource,
+    gptWakeFailure: effectiveEngine === 'gpt_subscription' && wakeFailure?.session === sessionId ? wakeFailure.kind : null,
     messages,
     handoffTranscript,
     historyLoading,

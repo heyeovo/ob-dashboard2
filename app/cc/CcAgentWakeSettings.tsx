@@ -1,6 +1,8 @@
 'use client'
+import GptNotice from './GptNotice'
 
 import { useEffect, useRef, useState } from 'react'
+import { isGptQuotaError } from './gptPresentation'
 import Card from '@/app/components/Card'
 import DetailPanel from '@/app/components/DetailPanel'
 import WakePromptEditor from '@/app/cc/WakePromptEditor'
@@ -121,6 +123,7 @@ function WakeSettings({ sessionId, laneId, busy, isGpt = false }: Props) {
   }
   const disabled = busy || saving
   const stopDisabled = saving || (busy && !isGpt)
+  const quota = isGpt && isGptQuotaError({ message: s.last_error })
   const recent = notifications?.recent
   const ready = notifications?.ok && notifications.config?.ready
   const close = () => { if (!saving) setPanel(null) }
@@ -141,6 +144,7 @@ function WakeSettings({ sessionId, laneId, busy, isGpt = false }: Props) {
       </WakeRow>
       <WakeRow icon="pen" label="唤醒提示词" detail={`适用于所有 ${engine} 窗口`} open={() => setPanel('prompt')} />
     </Card>
+    {quota && <GptNotice wake="quota" />}
     {!s.wake_enabled && <p className={NOTE + ' mt-3 text-center'}>当前线路已暂停。重新开启时，已到期的闹钟可能立刻触发。</p>}
     {s.wake_enabled && <>
     <h3 className={LABEL}>缓存保活</h3>
@@ -198,7 +202,7 @@ function WakeSettings({ sessionId, laneId, busy, isGpt = false }: Props) {
       </div>}
     </Card>
     </>}
-    {s.last_error && <p className="mt-3 text-note text-[var(--color-danger)]">{s.last_error}</p>}
+    {!quota && s.last_error && <p className="mt-3 text-note text-[var(--color-danger)]">{s.last_error}</p>}
     <p className={`${NOTE} mt-4 text-center`}>后台轮次上限 · 滚动 24 小时内 {s.background_turn_limit} 次</p>
     <button type="button" className="min-h-11 w-full text-meta text-[var(--color-danger)] disabled:opacity-50"
       disabled={stopDisabled} onClick={() => setPanel('stop')}>停止此线路的所有后台唤醒</button>

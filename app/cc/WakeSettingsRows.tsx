@@ -98,7 +98,7 @@ export function KeepalivePreview({ schedule, disabled, pause }: {
 }) {
   const paused = schedule.keepalive_paused_until_user
   const deadline = schedule.cache_keepalive_deadline
-  const due = paused ? '已暂停' : deadline ? fmt(deadline, true) : '待对话'
+  const due = paused ? '已暂停' : deadline ? fmt(deadline, true) : schedule.consecutive_failures > 0 ? '暂未安排' : '待对话'
   return <div className="relative isolate -mx-1 mb-1 overflow-hidden rounded-lg bg-linear-to-br from-[var(--color-primary-muted)] to-[var(--color-primary-hover-soft)] px-3 py-2">
     <Landscape />
     <p className="text-2xs">预计下次保活 · 北京时间</p>

@@ -1,4 +1,5 @@
 'use client'
+import GptNotice from './GptNotice'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
 import CcMessageRow from './CcMessageRow'
 import CcXhsCard, { extractXhsUrl } from './CcXhsCard'
@@ -489,6 +490,7 @@ export default function CcMessageStream({ scope }: { scope: CcChatScope }) {
             </button>
           </div>
         ) : null}
+        {chat.gptWakeFailure && <GptNotice wake={chat.gptWakeFailure} />}
         {chat.error ? (
           <div className="rounded-[var(--radius-lg)] bg-[var(--color-danger-bg)] px-3.5 py-2.5 text-xs text-[var(--color-danger)]">
             {chat.error}

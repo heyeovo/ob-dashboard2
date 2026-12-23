@@ -126,6 +126,10 @@ describe('GPT UI request and recovery contract', () => {
     const row = turn('failed', 'partial')
     row.raw_json = JSON.stringify({ ...JSON.parse(row.raw_json!), generation_error: error })
     expect(turnsToMessages([row])[1].deliveryNote).toContain('ChatGPT 设置')
+    expect(h.messages[1].gptQuotaExceeded).toBe(true)
+    expect(turnsToMessages([row])[1].gptQuotaExceeded).toBe(true)
+    row.raw_json = JSON.stringify({ ...JSON.parse(row.raw_json!), generation_error: { message: 'A ChatGPT sharing limit has been reached.' } })
+    expect(turnsToMessages([row])[1].gptQuotaExceeded).toBe(true)
   })
   it('requires a terminal event and rejects snapshots of another request', async () => {
     const h = harness()

@@ -1,6 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
+import GptNotice from '@/app/cc/GptNotice'
 import CcMessageRow from '@/app/cc/CcMessageRow'
 import CcGptUsage, { GptUsageTokenButton } from '@/app/cc/CcGptUsage'
 import { gptTotalTokens, normalizeGptContext } from '@/app/cc/gptPresentation'
@@ -21,6 +22,21 @@ function render(overrides: Partial<CcMessage> = {}) {
     isCurrentTurn: true, onCopy: () => {}, onRetryPersistence: () => {} }))
 }
 describe('GPT reuses message display positions and preferences', () => {
+  it('shows one quota notice with only confirmed save details', () => {
+    const failure = { interrupted: true, gptQuotaExceeded: true, gptOutcome: 'failed' as const,
+      deliveryState: 'saved' as const, deliveryNote: 'A ChatGPT sharing limit has been reached.' }
+    const partial = render(failure)
+    expect(partial.match(/共享额度已用完/g)).toHaveLength(1)
+    expect(partial).toContain('部分回复已保存')
+    expect(partial).not.toMatch(/sharing limit|GPT 回复中断/)
+    expect(render({ ...failure, text: '' })).toContain('你的消息已保存')
+    const pending = render({ ...failure, deliveryState: 'persistence_unknown', gptOutcome: undefined })
+    expect(pending).not.toMatch(/已保存|sharing limit/)
+    expect(pending).toContain('核对保存状态')
+    const wake = renderToStaticMarkup(createElement(GptNotice, { wake: 'quota' }))
+    expect(wake).toContain('上次主动唤醒未完成')
+    expect(wake).toContain('当时 ChatGPT 共享额度已用完')
+  })
   it('renders live GPT summaries in the CC thinking control and folds history', () => {
     const summary = { type: 'thinking' as const, id: 's', startedAt: Date.now(), text: '核对条件' }
     const active = render({ streaming: true, text: '', process: [summary] })

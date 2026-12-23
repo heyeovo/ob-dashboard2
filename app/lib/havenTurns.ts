@@ -90,6 +90,7 @@ export type HavenConversationSession = {
   persona_id: string
   title: string
   local_engine_preference: 'cc' | 'selfhost' | 'gpt_subscription'
+  gpt_wake_failure?: 'quota' | 'failed'
   gpt_subscription_overrides?: { model?: string; effort?: string }
   selfhost_overrides: Record<string, unknown>
   cc_overrides: {

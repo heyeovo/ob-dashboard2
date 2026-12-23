@@ -1,5 +1,5 @@
 import { parseWakeOps, type WakeDisplayOp } from './wakeDisplay'
-import { gptErrorNote, gptOutcomeNote, normalizeGptUsage, normalizeGptContext, normalizeGptElapsed } from './gptPresentation'
+import { isGptQuotaError, gptErrorNote, gptOutcomeNote, normalizeGptUsage, normalizeGptContext, normalizeGptElapsed } from './gptPresentation'
 // /cc 聊天页的历史数据转换（9.5 从 useCcChat 原样抽出，纯函数，可单独测）。
 //
 // Haven 的一轮（user + assistant 一行）→ 界面上的消息；raw_json 里的
@@ -227,6 +227,7 @@ export function parseTurnRaw(rawJson: string | undefined): {
   gptElapsedMs?: CcMessage['gptElapsedMs']
   gptOutcome?: CcMessage['gptOutcome']
   gptFailureNote?: string
+  gptQuotaExceeded?: boolean
   providerId: string
   providerLabel: string
   laneId: string
@@ -363,8 +364,9 @@ export function parseTurnRaw(rawJson: string | undefined): {
       tools, process, displaySegments: displaySegments?.segments || null,
       gptUsage: normalizeGptUsage(raw.usage), gptOutcome: outcome, interrupted: outcome !== 'completed',
       gptContext: normalizeGptContext(raw.context), gptElapsedMs: normalizeGptElapsed(raw.elapsed_ms),
+      gptQuotaExceeded: outcome === 'failed' && !!error && isGptQuotaError(error),
       gptFailureNote: error && typeof error.message === 'string'
-        ? gptErrorNote({ message: error.message, action: typeof error.action === 'string' ? error.action : undefined }) : undefined,
+        ? gptErrorNote({ message: error.message, code: String(error.code || ''), action: typeof error.action === 'string' ? error.action : undefined }) : undefined,
       recall: normalizeRecall(raw.recall, true) }
   }
   return {
@@ -588,7 +590,7 @@ export function turnsToMessages(turns: HavenTurnRow[]): CcMessage[] {
         gptUsage: extra.gptUsage,
         gptContext: extra.gptContext,
         gptElapsedMs: extra.gptElapsedMs,
-        gptOutcome: extra.gptOutcome,
+        gptOutcome: extra.gptOutcome, gptQuotaExceeded: extra.gptQuotaExceeded,
         interrupted: extra.interrupted || undefined,
         interruptedReason: extra.interruptedReason,
         engine: extra.engine || (t.source === 'gpt_subscription' ? 'gpt_subscription' : t.source === 'selfhost' ? 'selfhost' : t.source === 'cc' ? 'cc' : undefined),
