@@ -29,11 +29,15 @@ export function useGptChat(options: Options) {
   current.current = options
   const cursors = useRef(new Map<string, number>())
   const busy = useRef(false)
+  // An idle status read must never own the generation lock.
+  const poll = useRef<AbortController | null>(null)
   const runningRequest = useRef<{ sessionId: string; requestId: string } | null>(null)
 
-  const connect = useCallback(async (requestId: string, request?: GptRequest) => {
+  const connect = useCallback(async (requestId: string, request?: GptRequest, onAccepted?: () => void) => {
     const o = current.current
     if (!o.enabled || !o.ready || busy.current || o.abortRef.current) return
+    poll.current?.abort()
+    poll.current = null
     busy.current = true
     const ac = new AbortController()
     o.abortRef.current = ac
@@ -62,7 +66,7 @@ export function useGptChat(options: Options) {
           return
         }
       }
-      if (request && response.ok) o.accepted()
+      if (request && response.ok) { o.accepted(); onAccepted?.() }
       const result = await consumeGptResponse(response, { requestId, update, after,
         refreshPermissions: () => { if (isCurrent()) o.refreshPermissions?.() },
         received: seq => cursors.current.set(requestId, seq),
@@ -114,7 +118,7 @@ export function useGptChat(options: Options) {
     }
   }, [])
 
-  const send = useCallback(async (text: string, attachments: CcAttachment[], original?: GptRequest) => {
+  const send = useCallback(async (text: string, attachments: CcAttachment[], original?: GptRequest, onAccepted?: () => void) => {
     const o = current.current
     if (!o.enabled || !o.ready || !o.sessionId || !o.personaId || busy.current || o.abortRef.current) return
     if (!original && o.mode === 'work') { o.setError('GPT 不支持工作模式。请使用闲聊窗口，或新建窗口。'); return }
@@ -139,7 +143,7 @@ export function useGptChat(options: Options) {
         : message.requestId === request.request_id && message.role === 'user' && attachments.length
           ? { ...message, attachments } : message))
     o.setDraft(''); o.setError('')
-    await connect(request.request_id, request)
+    await connect(request.request_id, request, onAccepted)
   }, [connect])
 
   const recover = useCallback(async (target?: CcMessage) => {
@@ -165,18 +169,20 @@ export function useGptChat(options: Options) {
       if (target && ['not_saved', 'persistence_unknown'].includes(target.deliveryState || '')) cursors.current.delete(id)
       await connect(id); return
     }
-    busy.current = true
+    if (poll.current) return
+    const check = new AbortController()
+    poll.current = check
     try {
-      const response = await fetch(`/api/cc-chat-gpt?session_id=${encodeURIComponent(o.sessionId)}`, { cache: 'no-store' })
+      const response = await fetch(`/api/cc-chat-gpt?session_id=${encodeURIComponent(o.sessionId)}`, { cache: 'no-store', signal: check.signal })
       const data = await response.json()
-      if (!current.current.enabled || o.currentSessionRef.current !== o.sessionId || !response.ok || !data.ok || !data.active_turn) return
+      if (check.signal.aborted || !current.current.enabled || o.currentSessionRef.current !== o.sessionId || !response.ok || !data.ok || !data.active_turn) return
       const active = data.active_turn
       o.setMessages(messages => ensureGptMessages(messages,
         { request_id: active.request_id, text: active.user_text }, active.started_at))
-      busy.current = false
+      poll.current = null
       await connect(active.request_id)
     } catch { /* Next visible/focus/poll retries the read, never a new generation. */ }
-    finally { busy.current = false }
+    finally { if (poll.current === check) poll.current = null }
   }, [connect])
 
   const stop = useCallback(async () => {
@@ -204,10 +210,13 @@ export function useGptChat(options: Options) {
       else tick()
     }
     const initial = window.setTimeout(tick, 0)
-    const poll = window.setInterval(tick, 5_000)
+    const pollTimer = window.setInterval(tick, 5_000)
     document.addEventListener('visibilitychange', visibility)
     window.addEventListener('focus', tick)
-    return () => { window.clearTimeout(initial); window.clearInterval(poll)
+    return () => {
+      poll.current?.abort()
+      poll.current = null
+      window.clearTimeout(initial); window.clearInterval(pollTimer)
       document.removeEventListener('visibilitychange', visibility); window.removeEventListener('focus', tick) }
   }, [options.enabled, options.ready, options.sessionId, recover])
   useEffect(() => () => { current.current.abortRef.current?.abort() }, [])

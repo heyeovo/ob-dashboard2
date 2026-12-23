@@ -23,6 +23,36 @@ function harness() {
 }
 afterEach(() => vi.unstubAllGlobals())
 describe('GPT browser lifecycle wiring', () => {
+  it('sends text and pictures during a slow poll and ignores its late active turn', async () => {
+    vi.stubGlobal('document', { visibilityState: 'visible' })
+    let finishPoll!: (response: Response) => void
+    let accept!: (response: Response) => void
+    const fetcher = vi.fn((_url: string, init: RequestInit) => new Promise<Response>(resolve => {
+      if (init.method === 'POST') accept = resolve
+      else finishPoll = resolve
+    }))
+    vi.stubGlobal('fetch', fetcher)
+    const h = harness()
+    const clear = vi.fn()
+    const poll = h.chat.recover()
+    await h.chat.recover()
+    const sending = h.chat.send('比较', pictures, undefined, clear)
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    expect(fetcher.mock.calls[0][1].signal?.aborted).toBe(true)
+    expect(JSON.parse(String(fetcher.mock.calls[1][1].body))).toMatchObject({
+      text: '比较', attachment_ids: pictures.map(p => p.id),
+    })
+    finishPoll(Response.json({ ok: true, active_turn: { request_id: 'old', user_text: 'old' } }))
+    await poll
+    await h.chat.send('重复', pictures, undefined, clear)
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    expect(h.messages).toHaveLength(2)
+    expect(clear).not.toHaveBeenCalled()
+    accept(new Response('event: done\ndata: {"round_id":8,"outcome":"completed"}\n\n',
+      { headers: { 'Content-Type': 'text/event-stream' } }))
+    await sending
+    expect(clear).toHaveBeenCalledTimes(1)
+  })
   it('rejects work mode and missing model before a request', async () => {
     const fetcher = vi.fn(); vi.stubGlobal('fetch', fetcher)
     const h = harness()
@@ -53,7 +83,9 @@ describe('GPT browser lifecycle wiring', () => {
       : new Response(`id: 1\nevent: error\ndata: ${JSON.stringify(error)}\n\n`, { headers: { 'Content-Type': 'text/event-stream' } })))
     const h = harness()
     h.options.setDraft = vi.fn()
-    await h.chat.send('比较', pictures)
+    const clear = vi.fn()
+    await h.chat.send('比较', pictures, undefined, clear)
+    if (transport === 'HTTP 409') expect(clear).not.toHaveBeenCalled()
     expect(h.options.setDraft).toHaveBeenLastCalledWith('比较')
     expect(h.errors.at(-1)).toBe(error.message)
     expect(h.messages).toHaveLength(0)

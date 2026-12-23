@@ -2003,14 +2003,14 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
   }, [pick.kind, refreshPending, refreshProUsage, refreshSessions])
 
   const send = useCallback(
-    async (rawText: string, retry?: RetryTurn, selectedAttachments: CcAttachment[] = []) => {
+    async (rawText: string, retry?: RetryTurn, selectedAttachments: CcAttachment[] = [], onGptAccepted?: () => void) => {
       if (engineSaving || gptModelSaving || historyLoading) return
       if (effectiveEngine === 'gpt_subscription' && !retry) {
         if (!gptReady) {
           setError(`${gptConnectionLabel(gptAccount.connection, gptAccount.loading)}。请打开本窗设置，检查授权并保存当前账号可用的模型。`)
           return
         }
-        await gpt.send(rawText, selectedAttachments)
+        await gpt.send(rawText, selectedAttachments, undefined, onGptAccepted)
         return
       }
       const text = rawText.trim()

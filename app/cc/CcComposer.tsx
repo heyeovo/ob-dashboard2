@@ -71,7 +71,7 @@ type Props = {
   sessionId: string
   value: string
   onChange: (v: string) => void
-  onSubmit: (attachments: CcAttachment[]) => void
+  onSubmit: (attachments: CcAttachment[], onGptAccepted: () => void) => void
   onStop: () => void
   onClearKind?: (kind: 'image' | 'file') => Promise<boolean>
   activeImageCount?: number
@@ -254,9 +254,11 @@ export default function CcComposer({
       onError?.(`GPT 每轮最多发送 ${MAX_ATTACHMENTS} 张图片，请先移除多余的图片或文档。`); return
     }
     if (uploading || (value.trim().length === 0 && attachments.length === 0)) return
-    const sent = attachments
-    setAttachments([])
-    onSubmit(sent)
+    if (!imageOnly) setAttachments([])
+    onSubmit(attachments, () => {
+      const sent = new Set(attachments.map(item => item.id))
+      setAttachments(current => current.filter(item => !sent.has(item.id)))
+    })
   }
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -335,7 +337,7 @@ export default function CcComposer({
                   <div className="min-w-0"><div className="truncate text-xs font-medium">{attachment.filename}</div><div className="text-2xs text-[var(--color-text-tertiary)]">{attachment.textTruncated ? '已截断' : '已读取'}</div></div>
                 </div>
               )}
-              <button type="button" aria-label={`移除 ${attachment.filename}`} className="absolute right-1 top-1 flex size-5 items-center justify-center rounded-full bg-[var(--color-overlay)]/55 text-xs text-[var(--color-on-primary)]" onClick={() => void removeAttachment(attachment)}>×</button>
+              <button type="button" disabled={imageOnly && sending} aria-label={`移除 ${attachment.filename}`} className="absolute right-1 top-1 flex size-5 items-center justify-center rounded-full bg-[var(--color-overlay)]/55 text-xs text-[var(--color-on-primary)]" onClick={() => void removeAttachment(attachment)}>×</button>
             </div>
           ))}
           {uploading ? <div className="flex h-16 min-w-20 items-center justify-center rounded-xl bg-[var(--color-surface-secondary)] px-3 text-2xs text-[var(--color-text-tertiary)]">解析上传中</div> : null}
