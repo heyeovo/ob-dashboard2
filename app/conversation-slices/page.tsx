@@ -239,7 +239,7 @@ export default function ConversationSlicesPage() {
       <div className="mb-5 flex items-start justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-[var(--color-text-heading)] sm:text-3xl">聊天切片检查</h1>
-          <p className="mt-1 text-sm text-[var(--color-text-tertiary)]">离线生成与人工检查；这里的切片不会进入正式聊天 Context。</p>
+          <p className="mt-1 text-sm text-[var(--color-text-tertiary)]">手动生成沿用日回顾模型，使用对应额度。切片只供检查，不进入正式聊天上下文。</p>
         </div>
         <select value={personaId} onChange={event => setPersonaId(event.target.value)} className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-sm">
           {personas.map(persona => <option key={persona.id} value={persona.id}>{persona.name || persona.id}</option>)}

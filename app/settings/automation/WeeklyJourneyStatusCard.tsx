@@ -1,6 +1,8 @@
 'use client'
 
 import Link from 'next/link'
+import { useGptConnection } from '../../cc/useGptConnection'
+import { gptConnectionLabel } from '../../cc/gptConnectionUi'
 import { useCallback, useEffect, useState } from 'react'
 import {
   AutomationRequestError,
@@ -14,7 +16,7 @@ import {
 
 type PersonaOption = { id: string; name?: string }
 type DailyConfig = { enabled?: boolean; daily_hour?: number; daily_minute?: number }
-type ExecutionEngine = 'api' | 'pro'
+type ExecutionEngine = 'api' | 'pro' | 'gpt_subscription'
 
 const WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
 
@@ -51,12 +53,15 @@ export default function WeeklyJourneyStatusCard() {
   const [dailyMinute, setDailyMinute] = useState(30)
   const [dailyEngine, setDailyEngine] = useState<ExecutionEngine>('api')
   const [dailyModel, setDailyModel] = useState('claude-sonnet-4-6')
+  const gpt = useGptConnection(dailyEngine === 'gpt_subscription')
+  const gptModels = gpt.models?.ok ? gpt.models.models : []
   const [weeklyEngine, setWeeklyEngine] = useState<ExecutionEngine>('api')
   const [weeklyModel, setWeeklyModel] = useState('claude-sonnet-4-6')
   const [loading, setLoading] = useState(true)
   const [savingDaily, setSavingDaily] = useState(false)
   const [savingWeekly, setSavingWeekly] = useState(false)
   const [running, setRunning] = useState(false)
+  const [executionFeedback, setExecutionFeedback] = useState<{ task: string; message: string; failed?: boolean } | null>(null)
   const [savingExecution, setSavingExecution] = useState('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -94,7 +99,7 @@ export default function WeeklyJourneyStatusCard() {
       setDailyEnabled(dailyConfig.enabled !== false)
       setDailyHour(numberValue(dailyConfig.daily_hour, 4))
       setDailyMinute(numberValue(dailyConfig.daily_minute, 30))
-      setDailyEngine(daily.schedule?.execution_engine === 'pro' ? 'pro' : 'api')
+      setDailyEngine(daily.schedule?.execution_engine ?? 'api')
       setDailyModel(String(daily.schedule?.execution_model || 'claude-sonnet-4-6'))
       setWeeklyEngine(weekly.schedule?.execution_engine === 'pro' ? 'pro' : 'api')
       setWeeklyModel(String(weekly.schedule?.execution_model || 'claude-sonnet-4-6'))
@@ -157,12 +162,18 @@ export default function WeeklyJourneyStatusCard() {
     engine: ExecutionEngine,
     model: string,
   ) => {
-    setSavingExecution(taskType); setError(''); setNotice('')
+    setSavingExecution(taskType); setExecutionFeedback(null); setError(''); setNotice('')
     try {
-      await updateAutomationExecution(taskType, engine, model)
-      setNotice(`${taskType === 'daily_review' ? '日回顾' : '每周关系轨迹'}执行方式已保存；下一次运行生效。`)
-      await load()
-    } catch (saveError) { setError(readableError(saveError)) } finally { setSavingExecution('') }
+      const { schedule } = await updateAutomationExecution(taskType, engine, model)
+      if (schedule?.execution_engine !== engine || (engine !== 'api' && schedule.execution_model !== model)) {
+        throw new Error('未能确认保存结果，请刷新后查看。')
+      }
+      const update = taskType === 'daily_review' ? setDailyStatus : setWeeklyStatus
+      update(previous => previous && { ...previous, schedule })
+      setExecutionFeedback({ task: taskType, message: '执行方式已保存，下次生成时生效。' })
+    } catch (saveError) {
+      setExecutionFeedback({ task: taskType, message: readableError(saveError), failed: true })
+    } finally { setSavingExecution('') }
   }
 
   if (loading) return <div className="rounded-[var(--radius-lg)] border border-[var(--color-border-light)] bg-[var(--color-surface)] py-8 text-center text-sm text-[var(--color-text-disabled)]">读取自动化调度中…</div>
@@ -186,27 +197,57 @@ export default function WeeklyJourneyStatusCard() {
     <div className="mt-3 rounded-xl border border-[var(--color-border)] p-3">
       <div className="flex flex-wrap items-end gap-3">
         <label className="text-xs text-[var(--color-text-tertiary)]">执行方式
-          <select value={engine} onChange={event => setEngine(event.target.value as ExecutionEngine)} className="mt-1 block rounded-md border bg-[var(--color-surface)] px-2 py-2 text-sm">
-            <option value="api">API</option><option value="pro">Claude Pro</option>
+          <select value={engine} disabled={!!savingExecution} onChange={event => {
+            const next = event.target.value as ExecutionEngine
+            const saved = taskType === 'daily_review' ? dailySchedule : weeklySchedule
+            setExecutionFeedback(null)
+            setEngine(next)
+            setModel(next === saved.execution_engine && saved.execution_model
+              ? saved.execution_model : next === 'pro' ? 'claude-sonnet-4-6' : '')
+          }} className="mt-1 block min-h-11 rounded-md border bg-[var(--color-surface)] px-2 py-2 text-base">
+            <option value="api">API 中转站</option><option value="pro">Claude Pro</option>
+            {taskType === 'daily_review' && <option value="gpt_subscription">GPT 订阅</option>}
           </select>
         </label>
         {engine === 'pro' ? <label className="text-xs text-[var(--color-text-tertiary)]">Pro 模型
-          <select value={model} onChange={event => setModel(event.target.value)} className="mt-1 block rounded-md border bg-[var(--color-surface)] px-2 py-2 text-sm">
+          <select value={model} disabled={!!savingExecution} onChange={event => { setExecutionFeedback(null); setModel(event.target.value) }} className="mt-1 block rounded-md border bg-[var(--color-surface)] px-2 py-2 text-sm">
             <option value="claude-sonnet-4-6">Sonnet 4.6</option><option value="claude-opus-4-6">Opus 4.6</option>
           </select>
-        </label> : <div className="pb-2 text-xs text-[var(--color-text-disabled)]">沿用“模型设置”中的当前 API 连接</div>}
-        <button onClick={() => void saveExecution(taskType, engine, model)} disabled={savingExecution === taskType} className="rounded-[var(--radius-md)] border border-[var(--color-border)] px-4 py-2 text-sm disabled:opacity-40">{savingExecution === taskType ? '保存中…' : '保存执行方式'}</button>
+        </label> : engine === 'gpt_subscription' ? (
+          <div className="min-w-0 max-w-full flex-auto">
+            <label className="text-xs text-[var(--color-text-secondary)]">GPT 模型
+              <select value={model} disabled={gpt.loading || !gptModels.length || !!savingExecution}
+                onChange={event => { setExecutionFeedback(null); setModel(event.target.value) }}
+                className="mt-1 block min-h-11 w-full rounded-md border bg-[var(--color-surface)] px-2 py-2 text-base">
+                <option value="">{gpt.loading ? '正在读取模型…' : '请选择模型'}</option>
+                {model && !gptModels.some(item => item.slug === model) && <option disabled value={model}>{model}（已保存）</option>}
+                {gptModels.map(item => <option key={item.slug} value={item.slug}>{item.displayName || item.slug}</option>)}
+              </select>
+            </label>
+            {!gpt.loading && (!gptModels.length || (model && !gptModels.some(item => item.slug === model))) && (
+              <p role="status" className="text-note text-[var(--color-text-secondary)]">
+                {!gpt.ready ? gptConnectionLabel(gpt.connection, false) : !gptModels.length ? '未读取到可用模型' : '原模型暂不可用，请重新选择'}
+                <button type="button" className="ml-2 min-h-11 text-[var(--color-primary)]" onClick={() => void gpt.reload()}>刷新</button>
+              </p>
+            )}
+          </div>
+        ) : <div className="pb-2 text-xs text-[var(--color-text-disabled)]">沿用“模型设置”中的当前 API 连接</div>}
+        <button onClick={() => void saveExecution(taskType, engine, model)} disabled={!!savingExecution || (engine === 'gpt_subscription' && (!gpt.ready || !gptModels.some(item => item.slug === model)))} className="rounded-[var(--radius-md)] border border-[var(--color-border)] px-4 py-2 text-sm disabled:opacity-40">{savingExecution === taskType ? '保存中…' : '保存执行方式'}</button>
       </div>
-      <div className="mt-2 text-2xs leading-5 text-[var(--color-text-disabled)]">不会自动 fallback；失败后先在这里人工换线，再手动重试。</div>
+      {executionFeedback?.task === taskType && <p role={executionFeedback.failed ? 'alert' : 'status'}
+        className={`mt-2 text-note ${executionFeedback.failed ? 'text-[var(--color-danger)]' : 'text-[var(--color-text-secondary)]'}`}>
+        {executionFeedback.message}
+      </p>}
+      <div className="mt-2 text-note leading-5 text-[var(--color-text-secondary)]">{engine === 'gpt_subscription' && '手动补写、定时日回顾和手动对话切片共用这个模型，消耗当前 ChatGPT 账号的共享额度。'}失败后不会自动换线。</div>
       {latest.started_at ? <div className={`mt-2 rounded-lg px-3 py-2 text-xs ${latest.status === 'failed' ? 'bg-[var(--color-danger-bg)] text-[var(--color-danger)]' : 'bg-[var(--color-surface-secondary)] text-[var(--color-text-secondary)]'}`}>
-        最近实际执行：{latest.actual_engine === 'pro' ? 'Claude Pro' : 'API'} · {latest.model || '默认模型'} · {latest.status === 'failed' ? `失败（${latest.error_code || 'model_error'}）：${latest.error || '未知错误'}` : latest.status === 'skipped' ? '未调用模型（已有候选或相同输入）' : '完成'} · {displayTime(latest.completed_at || latest.started_at)}
+        最近实际执行：{latest.actual_engine === 'gpt_subscription' ? 'GPT 订阅' : latest.actual_engine === 'pro' ? 'Claude Pro' : 'API'} · {latest.model || '默认模型'} · {latest.status === 'running' ? '生成中…' : latest.status === 'failed' ? `失败（${latest.error_code || 'model_error'}）：${latest.error || '未知错误'}` : latest.status === 'skipped' ? '未调用模型（已有候选或相同输入）' : '完成'} · {displayTime(latest.completed_at || latest.started_at)}
       </div> : null}
     </div>
   )
 
   return (
     <div className="space-y-6">
-      <section className="rounded-[var(--radius-lg)] border border-[var(--color-border-light)] bg-[var(--color-surface)] p-4 sm:p-5">
+      <section id="daily-review" className="rounded-[var(--radius-lg)] border border-[var(--color-border-light)] bg-[var(--color-surface)] p-4 sm:p-5">
         <div className="mb-4">
           <h2 className="font-semibold text-[var(--color-text-heading)]">独立日回顾</h2>
           <p className="mt-1 text-xs leading-5 text-[var(--color-text-tertiary)]">每天按香港时间统计 04:00–次日 04:00；生成结果归到开始日，不进入普通记忆桶。</p>

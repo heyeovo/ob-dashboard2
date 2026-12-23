@@ -79,12 +79,13 @@ describe('/api/automations allowlisted proxy', () => {
     )
   })
 
-  it('allows the persisted execution-choice endpoint', async () => {
+  it.each([['pro', 'claude-sonnet-4-6'], ['gpt_subscription', 'gpt-example']])(
+    'forwards the saved daily review choice for %s', async (engine, model) => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
-      task_type: 'daily_review', schedule: { execution_engine: 'pro' },
+      task_type: 'daily_review', schedule: { execution_engine: engine },
     }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
     vi.stubGlobal('fetch', fetchMock)
-    const body = { task_type: 'daily_review', engine: 'pro', model: 'claude-sonnet-4-6' }
+    const body = { task_type: 'daily_review', engine, model }
     const response = await PATCH(
       new NextRequest('http://localhost/api/automations/execution', {
         method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
