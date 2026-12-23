@@ -2,7 +2,7 @@ import type { CcMessage, CcToolEvent, GptEventMap, GptRequest, GptError } from '
 import { consumeSseStream, type SseHandlers } from './ccSseConsumer'
 import { turnsToMessages, type HavenTurnRow } from './ccHistory'
 import { mergeTurnMessages } from './turnRecovery'
-import { gptErrorNote, gptOutcomeNote, normalizeGptUsage, normalizeGptContext, normalizeGptElapsed } from './gptPresentation'
+import { isGptQuotaError, gptErrorNote, gptOutcomeNote, normalizeGptUsage, normalizeGptContext, normalizeGptElapsed } from './gptPresentation'
 import { buildStableDisplaySegments } from '@/app/lib/cc/displaySegments'
 
 type Update = (apply: (messages: CcMessage[]) => CcMessage[]) => void
@@ -54,6 +54,7 @@ export async function consumeGptResponse(response: Response, options: {
     const bufferLost = error.code === 'stream_buffer_lost' || error.code === 'stream_cursor_invalid'
     patch(message => ({ ...message, streaming: false,
       deliveryState: bufferLost ? 'detached' : 'persistence_unknown',
+      gptQuotaExceeded: !bufferLost && !data.status && isGptQuotaError(error),
       deliveryNote: bufferLost ? '实时连接不可恢复，正在核对 Haven 历史。'
         : data.status ? '暂未找到已保存回复。请核对保存状态；不会自动重新生成。如原草稿已丢失，请核对历史后新建窗口继续。'
         : gptErrorNote(error) || '无法核对保存结果，请稍后重试。' }))
@@ -61,7 +62,7 @@ export async function consumeGptResponse(response: Response, options: {
   }
   if (!response.ok || !response.body) throw new Error(`连接失败（${response.status}）`)
   if (options.after === 0) patch(message => ({ ...message, text: '', process: [], displaySegments: [],
-    tools: [], streaming: true, deliveryState: 'generating', deliveryNote: undefined }))
+    tools: [], streaming: true, gptQuotaExceeded: false, deliveryState: 'generating', deliveryNote: undefined }))
   const noop = () => {}
   const handlers: SseHandlers = {
     onStart: noop, onContext: value => patch(message => ({ ...message, gptContext: normalizeGptContext(value) })),
@@ -122,7 +123,7 @@ export async function consumeGptResponse(response: Response, options: {
     onUsage: value => patch(message => ({ ...message, gptUsage: normalizeGptUsage(value.usage) })),
     onError: value => { const error = value as GptEventMap['error']; options.attention?.(error); patch(message => ({ ...message,
       streaming: false, deliveryState: error.persistence_unknown ? 'persistence_unknown' : 'not_saved',
-      deliveryNote: gptErrorNote(error), interrupted: true,
+      gptQuotaExceeded: isGptQuotaError(error), deliveryNote: gptErrorNote(error), interrupted: true,
       displaySegments: buildStableDisplaySegments(message.text, true).segments })) },
     onDone: value => {
       const data = value as GptEventMap['done']

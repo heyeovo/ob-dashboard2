@@ -37,9 +37,14 @@ export function gptOutcomeNote(outcome: GptDone['outcome']): string {
     : outcome === 'cancelled' ? '已停止；部分回复已保存到 Haven' : '回复中断；已有内容已保存到 Haven'
 }
 
-export function gptErrorNote(error: Pick<GptError, 'message' | 'action'>): string {
+export function isGptQuotaError(error: { message?: unknown; action?: unknown; code?: unknown }) {
+  return error.action === 'usage_settings' || error.code === 'subscription_sharing_usage_limit_exceeded'
+    || /sharing limit has been reached|subscription_sharing_usage_limit_exceeded/i.test(String(error.message || ''))
+}
+
+export function gptErrorNote(error: Pick<GptError, 'message' | 'action'> & { code?: string }): string {
+  if (isGptQuotaError(error)) return 'ChatGPT 共享额度已用完，可在 ChatGPT 设置查看用量。重置时间未知。'
   const action = error.action === 'reconnect' ? '请在电脑管理工具重新授权，再通过 SSH 交接。'
-    : error.action === 'usage_settings' ? '请到 ChatGPT 设置查看共享额度；剩余额度和重置时间未知。'
     : error.action === 'enable_sharing' ? '请到 ChatGPT 设置开启共享授权。'
     : error.action === 'inspect' ? '请检查服务器配置并保留原授权文件。' : ''
   return [error.message, action].filter(Boolean).join(' ')

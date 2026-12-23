@@ -175,6 +175,7 @@ export type CcMessage = {
   gptContext?: GptDisplayContext | null
   gptElapsedMs?: number | null
   gptOutcome?: GptDone['outcome']
+  gptQuotaExceeded?: boolean
   /** Preserve the exact request while its save is unresolved, for idempotent retry. */
   gptRetryRequest?: GptRequest
   /** 助手这一轮调过的工具 */
