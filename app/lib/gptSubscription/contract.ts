@@ -51,6 +51,7 @@ export type GptDone = {
 export type GptEventMap = Pick<CcSseEventMap, 'tool' | 'tool_result' | 'permission' | 'permission_resolved'> & {
   start: CcSseStart
   init: { engine: typeof GPT_ENGINE; model: string; session_id: string; request_id: string }
+  thinking: CcSseEventMap['thinking'] & { durationMs?: number }
   delta: CcSseDelta
   recall: CcSseRecall
   context: Record<string, unknown>

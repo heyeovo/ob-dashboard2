@@ -18,7 +18,7 @@ export type GptToolNamespace = {
 }
 export type GptModelInput = {
   model: string; instructions: string; input: Array<GptInput | GptToolItem>
-  reasoning?: { effort: string }
+  reasoning?: { effort?: string; summary?: 'auto' }
   tools?: GptToolNamespace[]; include?: ['reasoning.encrypted_content']; tool_choice?: 'none'
 }
 export type GptResult = { usage: GptUsage | null; responseId?: string; requestId?: string; continuation?: GptToolItem[] }
@@ -81,7 +81,7 @@ export function checkGptInputSize(input: GptModelInput & { request_id: string; s
 }
 
 export async function streamGpt(input: GptModelInput & { request_id: string; step?: number },
-  signal: AbortSignal, onDelta: (text: string) => void): Promise<GptResult> {
+  signal: AbortSignal, onDelta: (text: string) => void, onThinking?: (text: string) => void): Promise<GptResult> {
   checkGptInputSize(input)
   const response = await gptGateway('responses', input, signal)
   if (!response.ok) {
@@ -110,7 +110,9 @@ export async function streamGpt(input: GptModelInput & { request_id: string; ste
         const { event, data } = parsed.frame
         if (event === 'message' && Object.keys(data).length === 0) continue
         if (data.request_id !== input.request_id) throw new GptTransportError('request_mismatch', 'GPT 响应标识不匹配')
-        if (event === 'delta' && typeof data.text === 'string') {
+        if (event === 'thinking' && input.reasoning?.summary && typeof data.text === 'string') {
+          onThinking?.(data.text)
+        } else if (event === 'delta' && typeof data.text === 'string') {
           outputBytes += new TextEncoder().encode(data.text).length
           if (outputBytes > 1024 * 1024) throw new GptTransportError('output_too_large', '回复过长，已停止并保留已有内容')
           onDelta(data.text)

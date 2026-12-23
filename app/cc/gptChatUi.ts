@@ -66,7 +66,18 @@ export async function consumeGptResponse(response: Response, options: {
   const handlers: SseHandlers = {
     onStart: noop, onContext: value => patch(message => ({ ...message, gptContext: normalizeGptContext(value) })),
     onContextSnapshot: noop, onCompact: noop, onCompactStatus: noop,
-    onThinking: noop, onPermission: () => options.refreshPermissions?.(),
+    onThinking: value => {
+      const { id, text, startedAt, durationMs } = value as GptEventMap['thinking']
+      patch(message => {
+        const process = [...(message.process || [])]
+        const last = process.at(-1)
+        if (last?.type === 'thinking' && last.id === id) {
+          process[process.length - 1] = { ...last, text: last.text + text, durationMs }
+        } else if (text) process.push({ type: 'thinking', id, text, startedAt, durationMs })
+        return { ...message, process }
+      })
+    },
+    onPermission: () => options.refreshPermissions?.(),
     onPermissionResolved: () => options.refreshPermissions?.(), onAfter: noop,
     onTool: value => {
       const tool = value as unknown as CcToolEvent

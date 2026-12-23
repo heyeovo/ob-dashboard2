@@ -29,6 +29,19 @@ function harness(initial?: CcMessage[]) {
   }
 }
 describe('GPT UI request and recovery contract', () => {
+  it('merges summary deltas into the CC timeline and restores the same timing from history', async () => {
+    const h = harness()
+    const part = { id: 'thinking-0', startedAt: 123 }
+    await h.consume(stream([['thinking', { ...part, text: '检查' }], ['thinking', { ...part, text: '条件' }],
+      ['thinking', { ...part, text: '', durationMs: 3100 }], ['delta', { text: '答案' }], ['done', done]]))
+    const message = h.messages[1]
+    expect(message.text).toBe('答案')
+    expect(message.process).toEqual([{ type: 'thinking', ...part, text: '检查条件', durationMs: 3100 },
+      { type: 'text', id: 'text-1', text: '答案' }])
+    const row = turn('completed', '答案')
+    row.raw_json = JSON.stringify({ engine: 'gpt_subscription', outcome: 'completed', process: message.process })
+    expect(turnsToMessages([row]).at(-1)?.process).toEqual(message.process)
+  })
   it('allows GPT remotely without changing remote CC/selfhost routing', () => {
     expect(effectiveEngine(true, 'gpt_subscription')).toBe('gpt_subscription')
     expect(effectiveEngine(true, 'cc')).toBe('selfhost')

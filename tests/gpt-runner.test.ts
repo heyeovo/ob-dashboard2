@@ -94,7 +94,7 @@ describe('GPT runner', () => {
   it('forwards reasoning effort and records final-call occupancy rather than cumulative cost', async () => {
     f.capabilities.mockResolvedValue({ slug: 'gpt-test', contextWindow: 400_000, reasoningEfforts: ['high'] })
     f.stream.mockImplementationOnce(async (input, _signal, delta) => {
-      expect(input.reasoning).toEqual({ effort: 'high' })
+      expect(input.reasoning).toEqual({ effort: 'high', summary: 'auto' })
       delta('fixture')
       return { usage: { input_tokens: 1000, output_tokens: 50, total_tokens: 1050, cached_tokens: 900, reasoning_tokens: 10 } }
     })
@@ -103,6 +103,25 @@ describe('GPT runner', () => {
     expect(f.persist.mock.calls[0][0].raw.context).toMatchObject({
       model_context_limit: 400_000, input_tokens_actual: 1000, output_tokens_actual: 50, omitted_history_rounds: 0,
     })
+  })
+
+  it('streams summaries with a server duration, separately from the saved answer', async () => {
+    f.capabilities.mockResolvedValue({ reasoningEfforts: ['medium'] })
+    f.stream.mockImplementationOnce(async (input, _signal, delta, thinking) => {
+      expect(input.reasoning).toEqual({ summary: 'auto' })
+      thinking('检查')
+      thinking('条件')
+      delta('答案')
+      return { usage: null }
+    })
+    const events = await (await startGptTurn(request(), new AbortController().signal)).text()
+    expect(events.match(/event: thinking/g)).toHaveLength(3)
+    expect(events.indexOf('durationMs')).toBeLessThan(events.indexOf('event: delta'))
+    const saved = f.persist.mock.calls[0][0]
+    expect(saved.assistantText).toBe('答案')
+    expect(JSON.parse(saved.raw).process).toMatchObject([
+      { type: 'thinking', text: '检查条件', durationMs: expect.any(Number) }, { type: 'text', text: '答案' },
+    ])
   })
 
   it('sends one inline image, binds only the current attachment, and reloads it from history', async () => {
@@ -664,7 +683,9 @@ describe('GPT background wake', () => {
     const wake = f.stream.mock.calls[1][0]
     expect(wake.input.slice(0, first.input.length)).toEqual(first.input)
     expect(wake.input.at(-1)).toMatchObject({ role: 'developer', content: expect.stringContaining('后台仅允许') })
-    for (const key of ['model', 'instructions', 'reasoning', 'tools', 'include']) expect(wake[key]).toEqual(first[key])
+    expect(first.reasoning).toEqual({ effort: 'medium', summary: 'auto' })
+    expect(wake.reasoning).toEqual({ effort: 'medium' })
+    for (const key of ['model', 'instructions', 'tools', 'include']) expect(wake[key]).toEqual(first[key])
     expect(f.stream.mock.calls[2][0].input.at(-1).output).toContain('未执行')
     expect(f.mcpRuntime).toHaveBeenCalledOnce()
     expect(callTool).not.toHaveBeenCalled()

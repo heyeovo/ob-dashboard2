@@ -58,6 +58,14 @@ describe('GPT stream transport', () => {
     vi.stubGlobal('fetch', fetcher)
     return fetcher
   }
+  it('only forwards requested public summaries to the thinking callback', async () => {
+    mockStream('event: thinking\ndata: {"request_id":"r","text":"摘要"}\n\n'
+      + 'event: completed\ndata: {"request_id":"r"}\n\n', true)
+    const delta = vi.fn(), thinking = vi.fn()
+    await streamGpt({ ...input, reasoning: { summary: 'auto' } }, new AbortController().signal, delta, thinking)
+    expect(thinking).toHaveBeenCalledWith('摘要')
+    expect(delta).not.toHaveBeenCalled()
+  })
   it('decodes split UTF8/CRLF, ignores heartbeat and accepts only completed with actual usage', async () => {
     const fetcher = mockStream(': ping\r\n\r\nevent: delta\r\ndata: {"request_id":"r","text":"你好"}\r\n\r\n'
       + 'event: completed\r\ndata: {"request_id":"r","usage":{"input_tokens":12,"output_tokens":2}}\r\n\r\n', true)

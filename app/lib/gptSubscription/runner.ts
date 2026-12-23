@@ -67,6 +67,9 @@ function replay(job: Job, turn: HavenTurn) {
   if (Array.isArray(stored.process) && stored.process.length) {
     let replayedText = false
     for (const event of stored.process as CcProcessEvent[]) {
+      if (event.type === 'thinking') send(job, 'thinking', {
+        id: event.id, text: event.text, startedAt: event.startedAt ?? job.turn.startedAt, durationMs: event.durationMs,
+      })
       if (event.type === 'text') {
         send(job, 'delta', { id: event.id, text: event.text })
         replayedText = true
@@ -202,6 +205,25 @@ async function generate(job: Job, prepared: {
   const toolEvents = new Map<string, CcToolEvent>()
   const process: CcProcessEvent[] = []
   let outputBytes = 0
+  let stepStart = 0
+  let summaryBytes = 0
+  const showThinking = (text: string) => {
+    if (!text || job.wake) return
+    summaryBytes += Buffer.byteLength(text)
+    if (summaryBytes > 128 * 1024) return // Never sacrifice the answer for a long summary.
+    const last = process.at(-1)
+    const current = last?.type === 'thinking' && last.durationMs == null
+      ? last : { type: 'thinking' as const, id: `thinking-${process.length}`, startedAt: stepStart, text: '' }
+    if (last !== current) process.push(current)
+    current.text += text
+    send(job, 'thinking', { id: current.id, startedAt: stepStart, text })
+  }
+  const finishThinking = () => {
+    const last = process.at(-1)
+    if (last?.type !== 'thinking' || last.durationMs != null) return
+    last.durationMs = Math.max(0, Date.now() - stepStart)
+    send(job, 'thinking', { id: last.id, startedAt: stepStart, text: '', durationMs: last.durationMs })
+  }
   const forwardPermission: CcSend = (event, value) => {
     if (event === 'permission') send(job, event, value as GptEventMap['permission'])
     if (event === 'permission_resolved') send(job, event, value as GptEventMap['permission_resolved'])
@@ -215,6 +237,8 @@ async function generate(job: Job, prepared: {
       error: tool.error, durationMs: tool.durationMs || 0 })
   }
   const showDelta = (delta: string) => {
+    if (!delta) return
+    finishThinking()
     outputBytes += Buffer.byteLength(delta)
     if (outputBytes > 1024 * 1024) throw new GptTransportError('output_too_large', '回复过长，已停止并保留已有内容')
     if (!job.wake && !text && delta) {
@@ -286,8 +310,10 @@ async function generate(job: Job, prepared: {
       modelContextLimit: capabilities?.contextWindow, toolDefinitions: namespaces })
     runtimeContext = assembled.auditParts.current_time
     context = assembled.context; send(job, 'context', context)
+    const summary = !job.wake && capabilities?.reasoningEfforts?.length
+      && (effort || capabilities.defaultReasoningEffort) !== 'none'
     let modelInput: GptModelInput = { model: prepared.model, instructions: assembled.instructions, input: assembled.input,
-      ...(effort ? { reasoning: { effort } } : {}),
+      ...(summary || effort ? { reasoning: { ...(effort ? { effort } : {}), ...(summary ? { summary: 'auto' as const } : {}) } } : {}),
       ...(namespaces.length ? { tools: namespaces, include: ['reasoning.encrypted_content'] } : {}) }
     if (prepared.images?.size) checkGptInputSize({ ...modelInput, request_id: request.request_id })
     const audit = await controlGptRequest({ action: 'prepare', request_id: request.request_id,
@@ -299,8 +325,10 @@ async function generate(job: Job, prepared: {
     for (let step = 0; ; step++) {
       signal.throwIfAborted()
       stepsBeforeText = step
+      stepStart = Date.now()
       const result = await streamGpt({ ...modelInput, request_id: request.request_id, ...(step ? { step } : {}) },
-        signal, showDelta)
+        signal, showDelta, showThinking)
+      finishThinking()
       usage = step ? addUsage(usage, result.usage) : result.usage
       // Cost usage sums tool steps; context occupancy describes only this model call.
       context = { ...context, input_tokens_actual: result.usage?.input_tokens ?? null,
@@ -322,6 +350,7 @@ async function generate(job: Job, prepared: {
     send(job, 'context', context)
     send(job, 'usage', { usage })
   } catch (error) {
+    finishThinking()
     job.generationError = generationFailure(job, error, Boolean(prepared.images?.size))
     outcome = job.abort.signal.aborted ? 'cancelled' : 'failed'
     if (!startedModel || job.wake) { send(job, 'error', job.generationError); return }
@@ -341,6 +370,7 @@ async function generate(job: Job, prepared: {
   const savedTools = [...toolEvents.values()]
   const savedProcess = (job.wake ? process.filter(event => event.type === 'tool') : process).map(event => event.type === 'tool'
     ? { ...event, tool: { id: event.tool.id } } : event)
+  const saveProcess = savedTools.length > 0 || savedProcess.some(event => event.type === 'thinking')
   const rawRecord = { version: 1, engine: GPT_ENGINE, model: prepared.model, request_id: request.request_id,
     gpt_request_fingerprint: job.fingerprint, rolling_context_revision: prepared.session.context_revision,
     gpt_runtime_context: runtimeContext,
@@ -349,9 +379,9 @@ async function generate(job: Job, prepared: {
     ...(noop ? { gpt_noop_history: true } : {}),
     display_segments: job.wake ? buildDisplaySegments(visibleText) : undefined,
     recall: recallData, context, generation_error: job.generationError,
-    ...(savedTools.length ? { tools: savedTools, process: savedProcess } : {}) }
+    ...(saveProcess ? { tools: savedTools, process: savedProcess } : {}) }
   let rawPayload: typeof rawRecord | string = rawRecord
-  if (savedTools.length) {
+  if (saveProcess) {
     // Haven accepts pre-serialized JSON and replaces raw records beyond its character limit with a stub.
     rawPayload = JSON.stringify(rawRecord)
     if (rawPayload.length > HAVEN_RAW_CHAR_LIMIT) {

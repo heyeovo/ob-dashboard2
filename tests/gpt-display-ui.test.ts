@@ -21,6 +21,17 @@ function render(overrides: Partial<CcMessage> = {}) {
     isCurrentTurn: true, onCopy: () => {}, onRetryPersistence: () => {} }))
 }
 describe('GPT reuses message display positions and preferences', () => {
+  it('renders live GPT summaries in the CC thinking control and folds history', () => {
+    const summary = { type: 'thinking' as const, id: 's', startedAt: Date.now(), text: '核对条件' }
+    const active = render({ streaming: true, text: '', process: [summary] })
+    expect(active).toContain('cc-thinking-active')
+    expect(active).toContain('核对条件')
+    const history = render({ fromHistory: true, process: [{ ...summary, durationMs: 3400 }] })
+    expect(history).toContain('Thought process · 3.4s')
+    expect(history).not.toContain('核对条件')
+    expect(history).toContain('reply')
+    expect(render()).not.toContain('cc-think-toggle')
+  })
   it('puts the total in the original operation row and removes extra source and usage lines', () => {
     preferences.showRuntimeInfo = false; preferences.showTokenInfo = true
     const html = render()
