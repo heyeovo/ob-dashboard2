@@ -61,7 +61,7 @@ export function actualUsage(value: unknown): GptUsage | null {
   return Object.values(result).some(value => value !== null) ? result : null
 }
 
-export const GPT_REQUEST_BYTES = 16 * 1024 * 1024
+export const GPT_REQUEST_BYTES = 64 * 1024 * 1024
 
 export function checkGptInputSize(input: GptModelInput & { request_id: string; step?: number }) {
   const bytes = Buffer.byteLength(JSON.stringify(input))

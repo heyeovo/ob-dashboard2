@@ -190,14 +190,14 @@ describe('GPT runner', () => {
   })
 
   it('rejects combined oversized history before admission without dropping old pictures', async () => {
-    const ids = ['a', 'b', 'c', 'd', 'e', 'f'].map(c => c.repeat(32))
+    const ids = Array.from({ length: 24 }, (_, i) => i.toString(16).padStart(32, '0'))
     const base64 = Buffer.alloc(2 * 1024 * 1024).toString('base64')
     const image = (id: string) => ({ id, kind: 'image', mime_type: 'image/png', base64 })
     f.attachments.mockImplementation(async (values: string[]) => values.map(image))
-    f.history.mockResolvedValue({ ok: true, turns: [{
-      round_id: 1, source: 'gpt_subscription', user_text: '', assistant_text: 'ok', attachments: ids.slice(0, 2).map(image),
-    }] })
-    const response = await startGptTurn({ ...request(), expected_last_round_id: 1, attachment_ids: ids.slice(2) }, new AbortController().signal)
+    f.history.mockResolvedValue({ ok: true, turns: Array.from({ length: 5 }, (_, i) => ({
+      round_id: i + 1, source: 'gpt_subscription', user_text: '', assistant_text: 'ok', attachments: ids.slice(i * 4, i * 4 + 4).map(image),
+    })) })
+    const response = await startGptTurn({ ...request(), expected_last_round_id: 5, attachment_ids: ids.slice(20) }, new AbortController().signal)
     expect((await response.json()).error.code).toBe('attachment_context_limit')
     expect(f.control).not.toHaveBeenCalled()
     expect(f.stream).not.toHaveBeenCalled()

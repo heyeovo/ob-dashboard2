@@ -163,7 +163,7 @@ Dashboard 只向模型提供可用工具定义。模型发起调用后，Dashboa
 
 #### 聊天 runner
 
-GPT 图片沿用 `/api/cc-attachments` 的上传、预览、清除与 Haven 轮次持久化；每轮最多 4 张 JPEG、PNG 或 WebP（单张压缩前 25 MB，压缩后 2 MB）。GPT 手动聊天和主动唤醒均按原消息重带当前上下文内全部未清除的 GPT 用户图片，包括旧窗口已有的图片。新图不替换旧图，清除或滚出原文范围后不再带入。后台读取历史图片失败或超限时，本次唤醒失败，不静默丢图。附件实体只绑定当轮，raw_json.gpt_attachment_ids 保留本轮选择顺序，不保存图片正文。含图模型请求总上限 16 MiB（含 base64 和协议开销），非图片部分仍限 4 MiB。读取失败或超预算不降级为纯文字；文档和生图不开放。请求身份依旧由 request_id 与请求指纹共同校验，附件 ID 会参与指纹，重试不重复绑定历史图。
+GPT 图片沿用 `/api/cc-attachments` 的上传、预览、清除与 Haven 轮次持久化；每轮最多 4 张 JPEG、PNG 或 WebP（单张压缩前 25 MB，压缩后 2 MB）。GPT 手动聊天和主动唤醒均按原消息重带当前上下文内全部未清除的 GPT 用户图片，包括旧窗口已有的图片。新图不替换旧图，清除或滚出原文范围后不再带入。后台读取历史图片失败或超限时，本次唤醒失败，不静默丢图。附件实体只绑定当轮，raw_json.gpt_attachment_ids 保留本轮选择顺序，不保存图片正文。含图模型请求总上限 64 MiB（含 base64 和协议开销），非图片部分仍限 4 MiB。读取失败或超预算不降级为纯文字；文档和生图不开放。请求身份依旧由 request_id 与请求指纹共同校验，附件 ID 会参与指纹，重试不重复绑定历史图。
 
 - 引擎及轮次 `source` 固定为 `gpt_subscription`；实现为 `app/lib/gptSubscription/{contract,context,transport,runner}.ts`，不进入 Claude SDK。浏览器安全类型由 `app/cc/types.ts` 重导出 `GptRequest/GptEventMap/GptDone/GptError/GptUsage`；旧 CC/selfhost 类型和行为保持兼容。
 - 每窗口的选择以 Haven 为事实源：`local_engine_preference="gpt_subscription"`，`gpt_subscription_overrides={model, effort?}`；旧窗口缺省 `{}`，不会覆盖 `cc_overrides/selfhost_overrides`。`POST /api/cc-session-settings` 接 `{session_id,persona_id,engine:"gpt_subscription",model}`，CAS 保存并返回 `{ok,applied:false,session}`，表示下轮使用，不启动或修改 Claude 进程。`PATCH /api/cc-turns` 也接受该引擎偏好。协作者 engine 字段可携带 GPT 值，但首版模型选择只存本窗口，不增设协作者 GPT 默认模型。
