@@ -21,6 +21,7 @@ vi.mock('@/app/lib/havenTurns', () => ({ getConversationSession: f.session, list
 vi.mock('@/app/lib/havenPersonas', () => ({ getPersona: f.persona, buildPersonaAppend: () => '人设' }))
 vi.mock('@/app/lib/havenRecall', () => ({ recallForPrompt: f.recall }))
 vi.mock('@/app/lib/cc/windowPrompt', () => ({ loadRollingWindowAppend: f.rolling,
+  withRollingRoomDoors: async () => '门牌-secret',
   composeWindowPersonaAppend: (_p: unknown, _s: unknown, _id: unknown, append: string) => `人设\n${append}` }))
 vi.mock('@/app/lib/gptSubscription/transport', async importOriginal => {
   const actual = await importOriginal<typeof import('@/app/lib/gptSubscription/transport')>()
@@ -32,6 +33,7 @@ vi.mock('@/app/lib/cc/agentWakePrompt', async importOriginal => ({
   refreshAgentWakePromptConfig: vi.fn(),
 }))
 
+import { parseRoomReveal } from '@/app/lib/roomTypes'
 import { startGptTurn, getGptTurn, stopGptTurn, requestFingerprint, runGptBackgroundWake, stopGptBackgroundWake } from '@/app/lib/gptSubscription/runner'
 import { GET, POST, DELETE } from '@/app/api/cc-chat-gpt/route'
 import { configureServerDrain, resetServerDrainForTests, startDrain } from '@/app/lib/serverDrain'
@@ -210,6 +212,93 @@ describe('GPT runner', () => {
     expect(f.control.mock.calls.some(([value]) => value.action === 'claim')).toBe(false)
     expect(f.stream).not.toHaveBeenCalled()
     expect(f.persist).not.toHaveBeenCalled()
+  })
+
+  function mockRoom(permission = 'allow') {
+    vi.stubEnv('HAVEN_GATEWAY_URL', 'http://localhost:18001')
+    vi.stubEnv('OMBRE_GATEWAY_TOKEN', 'token')
+    const fetch = vi.fn().mockResolvedValue(new Response('{}'))
+    vi.stubGlobal('fetch', fetch)
+    const server = { name: 'fixture', enabled: true, transport: 'http', url: 'https://example.test', permission }
+    const execute = vi.fn().mockImplementation(async ({ input }) => ({
+      text: JSON.stringify({ result: input.action === 'open' ? '房间已打开 [room_abc] 测试\n\n公开'
+        : input.action === 'leave' ? '出门 [room_abc] 测试' : '进门 [room_abc] 测试\n便条：secret' }),
+    }))
+    f.mcpConfig.mockResolvedValue({ version: 1, servers: [server] })
+    f.mcpRuntime.mockResolvedValue({
+      tools: [{ name: 'mcp__fixture__room', remoteName: 'room', serverName: server.name, roomAllowed: permission === 'allow',
+        input_schema: { type: 'object' } }],
+      configuredServer: () => server, callTool: execute, close: vi.fn().mockResolvedValue(undefined), warnings: [],
+    })
+    const step = (action: string) => f.stream.mockImplementationOnce(async (input, _signal, delta, thinking) => {
+      thinking('secret-thinking')
+      if (action === 'leave') delta('secret-body')
+      return { usage: null, continuation: [{ type: 'function_call', name: input.tools[0].tools[0].name,
+        call_id: 'call_' + action, arguments: JSON.stringify({ action, room_id: 'room_abc', note: 'secret-note' }) }] }
+    })
+    return { fetch, execute, step }
+  }
+
+  it('seals GPT visits before saving, only reveals open and never replays private events', async () => {
+    const { fetch, step, execute } = mockRoom()
+    step('enter')
+    step('write')
+    step('leave')
+    f.stream.mockImplementationOnce(async input => ({ usage: null, continuation: [{ type: 'function_call',
+      name: input.tools[0].tools[0].name, call_id: 'open', arguments: '{"action":"open","room_id":"room_abc","note":"secret"}' }] }))
+    const body = request()
+    const events = await (await POST(http(body))).text()
+    expect(events).toContain('event: room_enter')
+    expect(events).toContain('event: room_leave')
+    expect(events).not.toContain('secret')
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(fetch.mock.calls[0][1].body).toContain('secret-body')
+    expect(fetch.mock.calls[0][1].body).toContain('secret-thinking')
+    expect(fetch.mock.invocationCallOrder[0]).toBeLessThan(f.persist.mock.invocationCallOrder[0])
+    const draft = f.persist.mock.calls[0][0]
+    expect(JSON.stringify(draft)).not.toContain('secret')
+    expect(draft.assistantText).toBe('回答')
+    const raw = JSON.parse(draft.raw)
+    expect(raw.process[0]).toMatchObject({ type: 'room', roomId: 'room_abc', sealed: true })
+    expect(raw.tools).toHaveLength(1)
+    expect(parseRoomReveal(raw.tools[0])).toMatchObject({ id: 'room_abc', body: '公开' })
+    expect(await (await POST(http(body))).text()).not.toContain('secret')
+    expect(execute).toHaveBeenCalledTimes(4)
+  })
+
+  it('closes on failure without exposing upstream errors or failed seal data', async () => {
+    const { fetch, step } = mockRoom()
+    fetch.mockResolvedValue(new Response('{}', { status: 500 }))
+    step('enter')
+    f.stream.mockImplementationOnce(async (_input, _signal, delta) => {
+      delta('secret')
+      throw new GptTransportError('upstream', 'secret')
+    })
+    const events = await (await POST(http(request()))).text()
+    expect(events).not.toContain('secret')
+    expect(events).toContain('event: room_leave')
+    expect(JSON.parse(f.persist.mock.calls[0][0].raw).process[0]).toMatchObject({ type: 'room', sealed: false })
+  })
+
+  it('never sends private arguments through a permission card', async () => {
+    const { execute, step } = mockRoom('ask')
+    step('enter')
+    const events = await (await POST(http(request()))).text()
+    expect(events).not.toContain('event: permission')
+    expect(events).not.toContain('secret-note')
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('keeps only the door on GPT wake', async () => {
+    const input = backgroundRequest()
+    const { step, fetch } = mockRoom()
+    f.schedule.mockResolvedValue({ ok: true, schedule: { wake_mcp_enabled: true } })
+    step('enter')
+    step('leave')
+    await runGptBackgroundWake(input, '<agent_wake/>')
+    expect(JSON.parse(fetch.mock.calls[0][1].body).turn_kind).toBe('agent_wake')
+    expect(JSON.stringify(f.persist.mock.calls)).not.toContain('secret')
+    expect(JSON.parse(f.persist.mock.calls[0][0].raw).process[0].type).toBe('room')
   })
 
   function mockTools(permission: 'allow' | 'ask' = 'allow', saveResults = true) {
@@ -591,7 +680,7 @@ describe('GPT runner', () => {
     expect(f.persist).toHaveBeenCalledTimes(2)
     expect(f.persist.mock.calls[1][0].raw.gpt_runtime_context).toBe(originalRuntime)
   })
-  it('rolling context uses revision-selected history, exclusions, and omits rooms', async () => {
+  it('rolling context uses revision-selected history, exclusions, and defers doors until room permission is known', async () => {
     session.rolling_context = { strategy: 'daily_rolling' }
     await (await POST(http(request()))).text()
     expect(f.rolling.mock.calls[0][3]).toEqual({ includeRooms: false, loadedTurns: [] })

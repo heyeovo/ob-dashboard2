@@ -66,6 +66,23 @@ export async function consumeGptResponse(response: Response, options: {
   const handlers: SseHandlers = {
     onStart: noop, onContext: value => patch(message => ({ ...message, gptContext: normalizeGptContext(value) })),
     onContextSnapshot: noop, onCompact: noop, onCompactStatus: noop,
+    onRoomEnter: value => {
+      const { id, enteredAt, retractIds } = value as GptEventMap['room_enter']
+      patch(message => ({ ...message, process: [
+        ...(message.process || []).filter(item => !retractIds.includes(item.id)),
+        { type: 'room', id, enteredAt, roomId: '', roomTitle: '' },
+      ] }))
+    },
+    onRoomLeave: value => {
+      const door = value as unknown as GptEventMap['room_leave']
+      patch(message => {
+        const process = [...(message.process || [])]
+        const index = process.findIndex(item => item.type === 'room' && item.id === door.id)
+        if (index < 0) process.push(door)
+        else process[index] = door
+        return { ...message, process }
+      })
+    },
     onThinking: value => {
       const { id, text, startedAt, durationMs } = value as GptEventMap['thinking']
       patch(message => {

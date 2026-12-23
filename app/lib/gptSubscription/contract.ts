@@ -48,7 +48,7 @@ export type GptDone = {
   interrupted: boolean; outcome: 'completed' | 'cancelled' | 'failed'; elapsed_ms: number
 }
 // CC event names and text/recall shapes; GPT terminal metadata stays explicit.
-export type GptEventMap = Pick<CcSseEventMap, 'tool' | 'tool_result' | 'permission' | 'permission_resolved'> & {
+export type GptEventMap = Pick<CcSseEventMap, 'room_enter' | 'room_leave' | 'tool' | 'tool_result' | 'permission' | 'permission_resolved'> & {
   start: CcSseStart
   init: { engine: typeof GPT_ENGINE; model: string; session_id: string; request_id: string }
   thinking: CcSseEventMap['thinking'] & { durationMs?: number }

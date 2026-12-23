@@ -29,6 +29,16 @@ function harness(initial?: CcMessage[]) {
   }
 }
 describe('GPT UI request and recovery contract', () => {
+  it('updates a live door in place and accepts leave-only history replay', async () => {
+    const door = { type: 'room', id: 'visit', roomId: 'room_abc', roomTitle: '测试', enteredAt: 1, leftAt: 2 }
+    for (const live of [true, false]) {
+      const h = harness()
+      const events: Array<[string, unknown]> = []
+      if (live) events.push(['room_enter', { id: door.id, enteredAt: 1, retractIds: [] }])
+      await h.consume(stream([...events, ['room_leave', door], ['done', done]]))
+      expect(h.messages[1].process).toEqual([door])
+    }
+  })
   it('merges summary deltas into the CC timeline and restores the same timing from history', async () => {
     const h = harness()
     const part = { id: 'thinking-0', startedAt: 123 }

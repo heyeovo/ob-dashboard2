@@ -23,13 +23,14 @@ vi.mock('@modelcontextprotocol/sdk/client/index.js', () => ({
       state.active--
       if (name === 'bad') throw new Error('synthetic')
     }
-    async listTools() { return { tools: [{ name: 'read' }] } }
+    async listTools() { return { tools: [{ name: this.name === 'a' ? 'room' : 'read' }] } }
     async close() { state.closed++ }
   },
 }))
 
 it('bounds parallel discovery and preserves config order, failure isolation and cleanup', async () => {
   const runtime = await createSelfhostMcpRuntime(undefined, {}, { interactive: true, sessionId: 'test' })
+  expect(runtime.tools[0]).toMatchObject({ remoteName: 'room', roomAllowed: true })
   expect(state.peak).toBe(4)
   expect(runtime.tools.map(t => t.serverName)).toEqual(['a', 'b', 'c', 'd'])
   expect(runtime.warnings).toEqual([{ server: 'bad', error: 'fixture' }])

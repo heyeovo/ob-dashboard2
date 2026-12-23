@@ -12,7 +12,9 @@ import { AGENT_WAKE_QUIET_MARKER, beginAgentWakeTurn, endAgentWakeTurn, parseAge
   type AgentWakeDecision } from '../cc/agentWakeTool'
 import { currentWakePrompt, refreshAgentWakePromptConfig } from '../cc/agentWakePrompt'
 import { buildDisplaySegments } from '../cc/displaySegments'
-import { loadRollingWindowAppend } from '../cc/windowPrompt'
+import { appendTextProcess, appendThinkingProcess, closeThinkingProcess, enterRoom, leaveRoom, newTurnBucket } from '../cc/processCollector'
+import { sealRoomVisits } from '../cc/room'
+import { loadRollingWindowAppend, withRollingRoomDoors } from '../cc/windowPrompt'
 import { createTurnBroadcast, finishTurn, publishTurn, turnStream, type TurnBroadcast } from '../cc/turnBroadcast'
 import { drainRejection, trackDrainWork } from '../serverDrain'
 import { buildGptContext } from './context'
@@ -58,6 +60,10 @@ function replay(job: Job, turn: HavenTurn) {
   const stored = raw(turn)
   send(job, 'start', { session_id: job.request.session_id, request_id: job.request.request_id, at: job.turn.startedAt, idempotent_replay: true })
   send(job, 'init', { engine: GPT_ENGINE, model: turn.model, session_id: turn.session_id, request_id: job.request.request_id })
+  replayProcess(job, stored, turn.assistant_text)
+  replayDone(job, turn, stored)
+}
+function replayProcess(job: Job, stored: Record<string, unknown>, assistantText: string) {
   if (stored.recall && typeof stored.recall === 'object') {
     const recall = stored.recall as GptEventMap['recall'] & { additional_context?: string }
     const modules = recall.modules ?? splitRecallModules(recall.additional_context || '', recall.card_count)
@@ -74,10 +80,13 @@ function replay(job: Job, turn: HavenTurn) {
         send(job, 'delta', { id: event.id, text: event.text })
         replayedText = true
       }
+      if (event.type === 'room') send(job, 'room_leave', event)
       if (event.type === 'tool') send(job, 'tool', tools.get(event.tool.id) || event.tool)
     }
-    if (!replayedText && turn.assistant_text) send(job, 'delta', { id: 'text-0', text: turn.assistant_text })
-  } else if (turn.assistant_text) send(job, 'delta', { id: 'text-0', text: turn.assistant_text })
+    if (!replayedText && assistantText) send(job, 'delta', { id: 'text-0', text: assistantText })
+  } else if (assistantText) send(job, 'delta', { id: 'text-0', text: assistantText })
+}
+function replayDone(job: Job, turn: HavenTurn, stored: Record<string, unknown>) {
   const outcome = stored.outcome === 'completed' ? 'completed' : stored.outcome === 'cancelled' ? 'cancelled' : 'failed'
   if (stored.generation_error) send(job, 'error', { ...stored.generation_error as GptError, partial_saved: true })
   const done: GptDone = { request_id: job.request.request_id, turn_id: turn.id, round_id: turn.round_id,
@@ -203,7 +212,24 @@ async function generate(job: Job, prepared: {
   let wakeOps: AgentWakeDecision[] = []
   let sampleSilence = false
   const toolEvents = new Map<string, CcToolEvent>()
+  const bucket = newTurnBucket()
   const process: CcProcessEvent[] = []
+  bucket.processEvents = process
+  const room = bucket.room
+  const exitRoom = () => {
+    const door = leaveRoom(bucket, request.session_id, request.request_id, job.wake ? 'agent_wake' : 'chat')
+    if (door) send(job, 'room_leave', door)
+  }
+  // Hold the adjacent summary until the first public delta or tool. Replay buffers
+  // cannot retract bytes already delivered to a browser.
+  let pendingSummary = ''
+  const flushSummary = () => {
+    if (pendingSummary) {
+      const text = pendingSummary
+      pendingSummary = ''
+      recordThinking(text)
+    }
+  }
   let outputBytes = 0
   let stepStart = 0
   let summaryBytes = 0
@@ -211,6 +237,11 @@ async function generate(job: Job, prepared: {
     if (!text || job.wake) return
     summaryBytes += Buffer.byteLength(text)
     if (summaryBytes > 128 * 1024) return // Never sacrifice the answer for a long summary.
+    if (room.active) { appendThinkingProcess(bucket, text); return }
+    if (toolRuntime?.hasRoom) { pendingSummary += text; return }
+    recordThinking(text)
+  }
+  const recordThinking = (text: string) => {
     const last = process.at(-1)
     const current = last?.type === 'thinking' && last.durationMs == null
       ? last : { type: 'thinking' as const, id: `thinking-${process.length}`, startedAt: stepStart, text: '' }
@@ -219,16 +250,51 @@ async function generate(job: Job, prepared: {
     send(job, 'thinking', { id: current.id, startedAt: stepStart, text })
   }
   const finishThinking = () => {
+    if (room.active) { closeThinkingProcess(bucket, Date.now()); return }
+    flushSummary()
     const last = process.at(-1)
     if (last?.type !== 'thinking' || last.durationMs != null) return
     last.durationMs = Math.max(0, Date.now() - stepStart)
     send(job, 'thinking', { id: last.id, startedAt: stepStart, text: '', durationMs: last.durationMs })
   }
   const forwardPermission: CcSend = (event, value) => {
+    if (room.active) return
     if (event === 'permission') send(job, event, value as GptEventMap['permission'])
     if (event === 'permission_resolved') send(job, event, value as GptEventMap['permission_resolved'])
   }
-  const showTool = (tool: CcToolEvent) => {
+  const showTool = (tool: CcToolEvent, isRoom = false) => {
+    const input = (tool.input || {}) as Record<string, unknown>
+    const action = isRoom ? input.action : undefined
+    if (tool.status === 'running') {
+      if (action === 'open' || (isRoom && room.active && room.roomId && (action === 'enter'
+        || (input.room_id && input.room_id !== room.roomId)))) exitRoom()
+      if (isRoom && action !== 'open' && !room.active) {
+        const { id, enteredAt, retractIds } = enterRoom(bucket, { room_id: input.room_id, title: action === 'enter' ? input.title : '' })
+        send(job, 'room_enter', { id, enteredAt, retractIds })
+        if (pendingSummary) { appendThinkingProcess(bucket, pendingSummary); pendingSummary = '' }
+      }
+      finishThinking()
+    }
+    if (room.active) {
+      if (tool.status === 'running') {
+        room.toolEvents.push(tool)
+        room.process.push({ type: 'tool', id: 'process-' + tool.id, tool })
+      } else {
+        const started = room.toolEvents.find(item => item.id === tool.id)
+        if (started) Object.assign(started, tool)
+        if (isRoom && action !== 'list' && tool.result) {
+          const header = tool.result.split('\n', 1)[0]
+          const match = /^(?:进门|出门|房间|写入) \[(room_[a-zA-Z0-9]+)\] ([^·]*)/.exec(header)
+          if (match) {
+            room.roomId = match[1]
+            if (action !== 'write') room.roomTitle = match[2].trim()
+          }
+          room.lockUntil = header.includes('锁已清除') ? '' : /锁至 ([0-9T:+.-]+)/.exec(header)?.[1] || room.lockUntil
+        }
+        if (action === 'leave') exitRoom()
+      }
+      return
+    }
     toolEvents.set(tool.id, tool)
     if (tool.status === 'running') {
       process.push({ type: 'tool', id: `process-${tool.id}`, tool })
@@ -241,6 +307,7 @@ async function generate(job: Job, prepared: {
     finishThinking()
     outputBytes += Buffer.byteLength(delta)
     if (outputBytes > 1024 * 1024) throw new GptTransportError('output_too_large', '回复过长，已停止并保留已有内容')
+    if (room.active) { appendTextProcess(bucket, delta); return }
     if (!job.wake && !text && delta) {
       const first = performance.now()
       // Durations only. No request, session, account or content in diagnostics.
@@ -305,6 +372,9 @@ async function generate(job: Job, prepared: {
     if (effort && !capabilities?.reasoningEfforts?.includes(effort)) {
       throw new GptTransportError('unsupported_effort', '当前模型未确认支持所选力度，请刷新模型列表或选择上游默认力度。')
     }
+    if (toolRuntime.roomEnabled) {
+      prepared.rollingAppend = await withRollingRoomDoors(prepared.session, request.session_id, prepared.rollingAppend)
+    }
     const assembled = buildGptContext({ ...prepared, recall: recalledText, text: request.text,
       mcpEnabled: namespaces.length > 0, wake: Boolean(job.wake), wakeInstructions: wakePrompt.instructions, wakeMcp,
       modelContextLimit: capabilities?.contextWindow, toolDefinitions: namespaces })
@@ -328,7 +398,7 @@ async function generate(job: Job, prepared: {
       stepStart = Date.now()
       const result = await streamGpt({ ...modelInput, request_id: request.request_id, ...(step ? { step } : {}) },
         signal, showDelta, showThinking)
-      finishThinking()
+      if (!result.continuation) finishThinking()
       usage = step ? addUsage(usage, result.usage) : result.usage
       // Cost usage sums tool steps; context occupancy describes only this model call.
       context = { ...context, input_tokens_actual: result.usage?.input_tokens ?? null,
@@ -337,7 +407,7 @@ async function generate(job: Job, prepared: {
       if (!result.continuation) break
       if (!toolRuntime) throw new GptTransportError('tool_unavailable', '本轮没有可执行的 MCP 工具')
       if (step >= GPT_TOOL_STEPS) throw new GptTransportError('tool_limit', '本轮已达到 MCP 工具续接上限')
-      const outputs = await toolRuntime.execute(result.continuation, showTool)
+      const outputs = await toolRuntime.execute(result.continuation, showTool, () => room.active ? room.roomId : null)
       modelInput = { ...modelInput, input: [...modelInput.input, ...result.continuation, ...outputs],
         ...(step + 1 === GPT_TOOL_STEPS ? { tool_choice: 'none' } : {}) }
       signal.throwIfAborted()
@@ -352,9 +422,19 @@ async function generate(job: Job, prepared: {
   } catch (error) {
     finishThinking()
     job.generationError = generationFailure(job, error, Boolean(prepared.images?.size))
+    if (room.active || room.visits.length) job.generationError.message = '本轮中断，房间过程不会显示在聊天中。'
     outcome = job.abort.signal.aborted ? 'cancelled' : 'failed'
     if (!startedModel || job.wake) { send(job, 'error', job.generationError); return }
   } finally {
+    if (room.active) {
+      for (const item of room.toolEvents) {
+        if (item.status === 'running') Object.assign(item, { status: 'error', error: '本轮中断，执行状态未知。' })
+      }
+      exitRoom()
+    }
+    // A list-only call has no room to attach a visit to. Never pick an arbitrary door.
+    room.visits = room.visits.filter(visit => Boolean(visit.room_id))
+    await sealRoomVisits(bucket)
     for (const tool of toolEvents.values()) {
       if (tool.status === 'running') showTool({ ...tool, status: 'denied', error: '本轮中断，工具未执行。' })
     }
@@ -368,9 +448,9 @@ async function generate(job: Job, prepared: {
   const hasQuietMarker = Boolean(job.wake && text.trimStart().startsWith(AGENT_WAKE_QUIET_MARKER))
   const visibleText = noop ? '' : hasQuietMarker ? quiet?.text || '' : text
   const savedTools = [...toolEvents.values()]
-  const savedProcess = (job.wake ? process.filter(event => event.type === 'tool') : process).map(event => event.type === 'tool'
+  const savedProcess = (job.wake ? process.filter(event => event.type === 'tool' || event.type === 'room') : process).map(event => event.type === 'tool'
     ? { ...event, tool: { id: event.tool.id } } : event)
-  const saveProcess = savedTools.length > 0 || savedProcess.some(event => event.type === 'thinking')
+  const saveProcess = savedTools.length > 0 || savedProcess.some(event => event.type === 'thinking' || event.type === 'room')
   const rawRecord = { version: 1, engine: GPT_ENGINE, model: prepared.model, request_id: request.request_id,
     gpt_request_fingerprint: job.fingerprint, rolling_context_revision: prepared.session.context_revision,
     gpt_runtime_context: runtimeContext,
@@ -387,7 +467,7 @@ async function generate(job: Job, prepared: {
     if (rawPayload.length > HAVEN_RAW_CHAR_LIMIT) {
       // Drop duplicated display data first. The complete reply is stored separately as assistant_text.
       const compact = { ...rawRecord, display_segments: undefined,
-        process: savedProcess.filter(event => event.type === 'tool'), recall: { ...recallData, modules: undefined } }
+        process: savedProcess.filter(event => event.type === 'tool' || event.type === 'room'), recall: { ...recallData, modules: undefined } }
       rawPayload = JSON.stringify(compact)
       if (rawPayload.length > HAVEN_RAW_CHAR_LIMIT) {
         // Preserve tool results if the serialized recall text would still overflow the record.
@@ -539,7 +619,8 @@ async function retryPersistence(previous: Job, signal: AbortSignal) {
       else send(job, 'error', gptError(job.request.request_id, 'request_id_reused', '发送标识已用于其他消息'))
     } else if (saved.ok) {
       send(job, 'init', { engine: GPT_ENGINE, model: job.draft!.model!, session_id: job.request.session_id, request_id: job.request.request_id })
-      if (job.draft!.assistantText) send(job, 'delta', { id: 'text-0', text: job.draft!.assistantText })
+      const raw = job.draft!.raw
+      replayProcess(job, typeof raw === 'string' ? JSON.parse(raw) : raw, job.draft!.assistantText)
       await persist(job)
     } else send(job, 'error', { ...gptError(job.request.request_id, 'persistence_unknown', '无法核对保存结果，请稍后重试', 'persistence', true), persistence_unknown: true })
   } catch {

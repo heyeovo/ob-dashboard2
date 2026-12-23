@@ -126,6 +126,16 @@ function normalizeJournals(payload: unknown): JournalEntry[] {
   })
 }
 
+// GPT learns the live room permission only after MCP discovery.
+export async function withRollingRoomDoors(session: FixedWindowSource, sessionId: string, content: string) {
+  if (session.rolling_context?.strategy !== 'daily_rolling') return content
+  const doors = await loadRoomDoors(sessionId, session.context_revision || 0)
+  if (!doors) return content
+  if (!content) return buildRollingWindowAppend(session, [], [], [], [], [], [], [], doors)
+  const end = '</rolling_window_context>'
+  return content.endsWith(end) ? content.slice(0, -end.length) + doors + '\n\n' + end : content
+}
+
 export function buildRollingWindowAppend(
   session: FixedWindowSource,
   _turns: HavenTurn[],

@@ -18,6 +18,7 @@ const MCP_RESULT_LIMIT = 20_000
 
 export type SelfhostMcpTool = AnthropicToolDefinition & {
   serverName: string
+  roomAllowed?: boolean
   remoteName: string
   saveResults: boolean
   builtIn?: boolean
@@ -137,7 +138,7 @@ export async function createSelfhostMcpRuntime(signal?: AbortSignal, overrides: 
       do {
         const result = await client.listTools(cursor ? { cursor } : undefined, { timeout, signal })
         for (const tool of result.tools) {
-          if (tool.name === 'room') continue
+          if (tool.name === 'room' && !options?.interactive) continue
           const name = publicToolName(server, tool.name)
           const permission = instance ? builtInMcpPermissionForTool(name, config.builtIns, config.builtInPermissions)
             : effectivePermission(server, name)
@@ -149,6 +150,7 @@ export async function createSelfhostMcpRuntime(signal?: AbortSignal, overrides: 
             input_schema: structuredRecord(tool.inputSchema) || { type: 'object', properties: {} },
             serverName: server.name,
             remoteName: tool.name,
+            ...(tool.name === 'room' ? { roomAllowed: permission === 'allow' } : {}),
             saveResults: server.saveResults,
             ...(instance ? { builtIn: true } : {}),
           })

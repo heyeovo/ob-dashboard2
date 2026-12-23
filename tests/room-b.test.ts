@@ -10,7 +10,7 @@ vi.mock('@/app/lib/artifactMeta', async original => ({ ...await original<typeof 
 import { roomHasNewVisit, roomVisitHref, parseRoomReveal, type Room } from '@/app/lib/roomTypes'
 import { ROOM_DOOR_TITLE, redactRoomDoors, redactRoomDoorsDeep } from '@/app/lib/roomPrivacy'
 import { loadRoomDoors, roomFilePath } from '@/app/lib/roomServer'
-import { buildRollingWindowAppend, loadRollingWindowAppend } from '@/app/lib/cc/windowPrompt'
+import { buildRollingWindowAppend, loadRollingWindowAppend, withRollingRoomDoors } from '@/app/lib/cc/windowPrompt'
 import { GET as detail } from '@/app/api/rooms/[id]/route'
 import { GET as fileList } from '@/app/api/rooms/[id]/files/route'
 import { GET as readFile } from '@/app/api/rooms/[id]/files/[...path]/route'
@@ -113,6 +113,18 @@ describe('room B server boundaries', () => {
     expect(await loadRoomDoors('session', 7)).toBe('')
     fetch.mockRejectedValueOnce(new Error('offline'))
     expect(await loadRoomDoors('session', 7)).toBe('')
+  })
+  it('GPT adds authorized doors at the same revision boundary, including empty rolling windows', async () => {
+    const doors = ROOM_DOOR_TITLE + '\n私密便条'
+    const session = { rolling_context: { strategy: 'daily_rolling' }, context_revision: 7 } as never
+    const fetch = upstream({ content: doors })
+    expect(await withRollingRoomDoors({} as never, 's', '')).toBe('')
+    expect(fetch).not.toHaveBeenCalled()
+    expect(await withRollingRoomDoors(session, 's', '')).toBe(buildRollingWindowAppend(session, [], [], [], [], [], [], [], doors))
+    fetch.mockResolvedValueOnce(Response.json({ content: doors }))
+    const pinned = [{ id: 'p', title: 't', content: 'test' }] as never
+    const base = buildRollingWindowAppend(session, [], [], pinned)
+    expect(await withRollingRoomDoors(session, 's', base)).toBe(buildRollingWindowAppend(session, [], [], pinned, [], [], [], [], doors))
   })
   it('appends doors after reviews only in rolling windows', () => {
     const doors = `${ROOM_DOOR_TITLE}\n私密便条`
