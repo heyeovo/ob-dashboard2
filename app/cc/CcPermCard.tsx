@@ -1,5 +1,5 @@
 'use client'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { CcPermRequest } from './types'
 
 // 对话流里那张「要批准吗」的卡片（第 5 步）。
@@ -35,10 +35,12 @@ export function CcPermCard({
     id: string,
     allow: boolean,
     opts?: { remember?: boolean; scope?: 'once' | 'session' | 'always' },
-  ) => void
+  ) => void | Promise<boolean | void>
 }) {
   const [now, setNow] = useState(() => Date.now())
   const [busy, setBusy] = useState(false)
+  const submitting = useRef(false)
+  const native = request.id.startsWith('codex:')
 
   // 每 10 秒刷一下倒计时。挂着的东西必须让人看出来它在走
   useEffect(() => {
@@ -46,7 +48,7 @@ export function CcPermCard({
     return () => clearInterval(timer)
   }, [])
 
-  const isWriteTool = request.kind === 'edit' || request.kind === 'write'
+  const isWriteTool = !native && (request.kind === 'edit' || request.kind === 'write')
   const reusableRules = (request.suggestions || []).flatMap(update =>
     update.type === 'addRules' && update.behavior === 'allow'
       ? (update.rules || []).filter(rule => {
@@ -59,7 +61,7 @@ export function CcPermCard({
       : [],
   )
   const hasReusableRule =
-    reusableRules.length > 0 && (request.kind === 'bash' || request.kind === 'web')
+    !native && reusableRules.length > 0 && (request.kind === 'bash' || request.kind === 'web')
   const ruleLabel = reusableRules
     .map(rule =>
       rule.toolName === 'WebFetch'
@@ -69,13 +71,21 @@ export function CcPermCard({
     .join('；')
   const diff = request.diff
 
-  const answer = (
+  const answer = async (
     allow: boolean,
     opts: { remember?: boolean; scope?: 'once' | 'session' | 'always' } = {},
   ) => {
-    if (busy) return
+    if (submitting.current) return
+    submitting.current = true
     setBusy(true)
-    onAnswer(request.id, allow, opts)
+    try {
+      const result = await onAnswer(request.id, allow, opts)
+      if (!native || result !== false) return
+    } catch (error) {
+      if (!native) throw error
+    }
+    submitting.current = false
+    setBusy(false)
   }
 
   return (

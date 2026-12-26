@@ -89,11 +89,12 @@ async function wakeDefinitions(key: string, overrides?: Record<string, boolean>)
 }
 
 export async function openGptTools(sessionId: string, overrides: Record<string, boolean> | undefined,
-  signal: AbortSignal, options: { background: boolean; wakeMcp?: boolean; wakeDescription?: string; wakeStateKey?: string; personaId: string }) {
+  signal: AbortSignal, options: { background: boolean; work?: boolean; wakeMcp?: boolean; wakeDescription?: string; wakeStateKey?: string; personaId: string }) {
   const key = JSON.stringify([sessionId, options.personaId])
   const wakeOnly = options.background && !options.wakeMcp
   const runtime = wakeOnly ? null : await createSelfhostMcpRuntime(signal, overrides, { interactive: true, sessionId })
-  const available = [...(runtime?.tools || [])]
+  // Native work events bypass the chat visitor's private Room projection.
+  const available = (runtime?.tools || []).filter(tool => !options.work || tool.remoteName !== 'room')
   if (options.wakeStateKey) {
     const surface = agentWakeMcpModelSurface(options.wakeDescription ?? currentWakePrompt('gpt').tool_description)
     const tool = surface.tools[0]
@@ -120,7 +121,7 @@ export async function openGptTools(sessionId: string, overrides: Record<string, 
   const namespaces = [...groups.values()]
   if (wakeOnly) {
     namespaces.unshift(...await wakeDefinitions(key, overrides))
-  } else if (!options.background) {
+  } else if (!options.background && !options.work) {
     snapshots.delete(key)
     if (runtime?.configDigest && runtime.tools.length) {
       const json = JSON.stringify(namespaces.filter(group => group.name !== id('server', AGENT_WAKE_SERVER_NAME)))

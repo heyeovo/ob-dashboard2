@@ -96,10 +96,9 @@ export default function CcChatComposer({ scope }: { scope: CcChatScope }) {
             远程环境可用自建或 GPT 订阅；当前使用自建引擎。
           </div>
         ) : null}
-        {chat.effectiveEngine === 'gpt_subscription' && (chat.mode === 'work' || !chat.gptReady) ? (
+        {chat.effectiveEngine === 'gpt_subscription' && !chat.gptReady ? (
           <p className="mb-2 text-xs leading-relaxed text-[var(--color-text-secondary)]">
-            {chat.mode === 'work' ? '当前为工作窗口，请新建闲聊窗口。'
-              : `${gptConnectionLabel(chat.gptAccount.connection, chat.gptAccount.loading)}；请在本窗设置检查连接及模型。`}
+            {`${gptConnectionLabel(chat.gptAccount.connection, chat.gptAccount.loading)}；请在本窗设置检查连接及模型。`}
             {!chat.gptReady ? <button type="button" onClick={() => setWinSetOpen(true)}
               className="block min-h-11 text-sm text-[var(--color-primary)]">检查 GPT 连接与模型</button> : null}
           </p>
@@ -165,7 +164,7 @@ export default function CcChatComposer({ scope }: { scope: CcChatScope }) {
             onError={chat.setError}
             sending={chat.sending || xhs.loading}
             imageOnly={chat.effectiveEngine === 'gpt_subscription'}
-            disabled={xhs.loading || chat.engineSaving || chat.gptModelSaving || (chat.effectiveEngine === 'gpt_subscription' && !chat.sending && (chat.historyLoading || !chat.gptReady || chat.mode === 'work'))}
+            disabled={xhs.loading || chat.engineSaving || chat.gptModelSaving || (chat.effectiveEngine === 'gpt_subscription' && !chat.sending && (chat.historyLoading || !chat.gptReady))}
             placeholder={xhs.loading ? '📕 正在读取小红书笔记…' : undefined}
             forwardedBlock={forwardedBlock}
             onClearForward={() => setForwardedBlock(null)}

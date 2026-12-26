@@ -8,6 +8,7 @@ const ccSession = vi.hoisted(() => ({
 }))
 
 const haven = vi.hoisted(() => ({
+  listTurns: vi.fn(),
   getConversationSession: vi.fn(),
   patchConversationSessionState: vi.fn(),
 }))
@@ -90,6 +91,66 @@ describe('GPT window preference', () => {
       model: 'gpt-test', handoff_snapshot: handoffSnapshot }),
   })
 
+  const workRequest = (extra: object = {}) => new NextRequest('http://localhost/api/cc-session-settings', {
+    method: 'POST', body: JSON.stringify({ session_id: 's', persona_id: 'p', engine: 'gpt_subscription',
+      mode: 'work', model: 'gpt-6.2', ...extra }),
+  })
+  it('rejects contradictory WORK handoffs instead of overwriting the requested mode', async () => {
+    expect((await POST(workRequest({ handoff_snapshot: snapshot }))).status).toBe(400)
+    expect(haven.patchConversationSessionState).not.toHaveBeenCalled()
+  })
+  const background = buildHandoffSnapshot([{ kind: 'journal', id: 'j', title: 'fixture', content: 'SELECTED' }])
+  it.each(['chat', 'work'])('initializes a fresh GPT %s window with selected background only, and reconciles retry', async mode => {
+    haven.getConversationSession.mockResolvedValueOnce({ ok: true, session: null })
+    haven.listTurns.mockResolvedValueOnce({ ok: true, turns: [] })
+    const create = () => workRequest({ mode, background_snapshot: background })
+    expect((await POST(create())).status).toBe(200)
+    expect(haven.patchConversationSessionState).toHaveBeenCalledExactlyOnceWith({
+      sessionId: 's', personaId: 'p', localEnginePreference: 'gpt_subscription', mode,
+      gptSubscriptionOverrides: { model: 'gpt-6.2' }, dailyReviewEnabled: false,
+      expectedStateVersion: 0, handoffSnapshot: background,
+    })
+    haven.getConversationSession.mockResolvedValueOnce({ ok: true, session: { mode, persona_id: 'p',
+      local_engine_preference: 'gpt_subscription', gpt_subscription_overrides: { model: 'gpt-6.2' },
+      handoff_snapshot: background } })
+    expect((await POST(create())).status).toBe(200)
+    expect((await POST(create())).status).toBe(409)
+    expect(haven.patchConversationSessionState).toHaveBeenCalledOnce()
+  })
+  it('allows an unconfigured model only at fresh background creation', async () => {
+    haven.getConversationSession.mockResolvedValueOnce({ ok: true, session: null })
+    haven.listTurns.mockResolvedValueOnce({ ok: true, turns: [] })
+    expect((await POST(workRequest({ model: '', background_snapshot: background }))).status).toBe(200)
+    expect(haven.patchConversationSessionState.mock.calls[0][0].gptSubscriptionOverrides).toEqual({})
+    expect((await POST(workRequest({ model: '' }))).status).toBe(400)
+  })
+  it('rejects chat items, transcript, embedded legacy headings, mixed payloads and existing history', async () => {
+    for (const invalid of [snapshot, { ...background, chat_transcript: 'old' },
+      { ...background, content: '【旧窗口对话】\nold' }, { ...background, items: snapshot.items }]) {
+      expect((await POST(workRequest({ background_snapshot: invalid }))).status).toBe(400)
+    }
+    expect((await POST(workRequest({ background_snapshot: background, handoff_snapshot: snapshot }))).status).toBe(400)
+    haven.getConversationSession.mockResolvedValueOnce({ ok: true, session: null })
+    haven.listTurns.mockResolvedValueOnce({ ok: true, turns: [{ round_id: 1 }] })
+    expect((await POST(workRequest({ background_snapshot: background }))).status).toBe(409)
+    haven.getConversationSession.mockResolvedValueOnce({ ok: true, session: { mode: 'chat', handoff_snapshot: snapshot } })
+    expect((await POST(workRequest())).status).toBe(409)
+    expect(haven.patchConversationSessionState).not.toHaveBeenCalled()
+  })
+  it('allows an empty window to choose WORK and preserves it on quick model changes', async () => {
+    haven.listTurns.mockResolvedValueOnce({ ok: true, turns: [] })
+    expect((await POST(workRequest())).status).toBe(200)
+    expect(haven.patchConversationSessionState.mock.calls[0][0]).toMatchObject({ mode: 'work' })
+    haven.getConversationSession.mockResolvedValueOnce({ ok: true, session: { mode: 'work', state_version: 8 } })
+    expect((await POST(workRequest({ model: 'other' }))).status).toBe(200)
+    expect(haven.patchConversationSessionState.mock.calls[1][0]).toMatchObject({ mode: 'work', expectedStateVersion: 8 })
+    expect(haven.listTurns).toHaveBeenCalledOnce()
+  })
+  it('does not convert a used CHAT window to WORK', async () => {
+    haven.listTurns.mockResolvedValueOnce({ ok: true, turns: [{ round_id: 1 }] })
+    expect((await POST(workRequest())).status).toBe(409)
+    expect(haven.patchConversationSessionState).not.toHaveBeenCalled()
+  })
   it('saves the new GPT window and handoff snapshot together before any turns', async () => {
     haven.getConversationSession.mockResolvedValueOnce({ ok: true, found: false, session: null })
     const response = await POST(handoffRequest())

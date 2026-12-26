@@ -7,6 +7,7 @@ import { useEffect, useState } from 'react'
 import type { RecallMode } from '@/app/lib/recallMode'
 import type { CcEngine, CcProUsage, CcSessionStats } from './types'
 import { MODE_HINT, MODE_LABEL, type CcMode } from '@/app/lib/ccModes'
+import { seg, windowHint } from './windowChoices'
 import {
   EFFORT_OPTIONS,
   modelLabel,
@@ -108,14 +109,6 @@ const LABEL = 'mb-1.5 text-meta text-[var(--color-text-disabled)]'
 const HINT = 'mb-2 text-2xs leading-relaxed text-[var(--color-text-disabled)]'
 const SELECT =
   'w-full rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 py-1.5 text-meta text-[var(--color-text-secondary)]'
-
-function seg(on: boolean) {
-  return `flex-1 rounded-[var(--radius-md)] border px-2 py-1.5 text-meta transition-colors disabled:opacity-50 ${
-    on
-      ? 'border-[var(--color-primary)] bg-[var(--color-primary-muted)] text-[var(--color-text-heading)]'
-      : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-secondary)]'
-  }`
-}
 
 export default function CcWindowSettings({
   sessionId,
@@ -356,6 +349,8 @@ export default function CcWindowSettings({
               <p className={HINT} role="status">{mcpNote}</p>
               <p className={HINT}>切换后本窗口下一轮会整段重写一次缓存</p>
             </div>
+          ) : isGpt && mode === 'work' && activeTab === 'rolling' ? (
+            <p className={HINT}>工作上下文与工具历史由独立运行时持久保存；退出页面后可接回原工作。</p>
           ) : activeTab === 'rolling' ? (
             <CcRollingContext sessionId={sessionId} personaId={personaId} busy={stats.busy} />
           ) : activeTab === 'context' ? (
@@ -374,7 +369,7 @@ export default function CcWindowSettings({
           ) : activeTab === 'gc' ? (
             <CcContextGc sessionId={sessionId} laneId={laneId} busy={stats.busy} />
           ) : activeTab === 'wake' ? (
-            <CcAgentWakeSettings key={isGpt ? 'gpt_subscription' : laneId} sessionId={sessionId}
+            isGpt && mode === 'work' ? <p className={HINT}>GPT 工作窗口只在前台执行，不启用主动唤醒。</p> : <CcAgentWakeSettings key={isGpt ? 'gpt_subscription' : laneId} sessionId={sessionId}
               laneId={isGpt ? 'gpt_subscription' : laneId} busy={stats.busy} isGpt={isGpt} />
           ) : (
           <>
@@ -463,7 +458,7 @@ export default function CcWindowSettings({
             </>}
           </div>
 
-          {engine === 'cc' ? (
+          {engine === 'cc' || isGpt ? (
             <>
               <div className="my-3.5 h-px bg-[var(--color-border-light)]" />
               <div className={LABEL}>模式</div>
@@ -481,7 +476,7 @@ export default function CcWindowSettings({
                 ))}
               </div>
               <div className={HINT}>
-                {modeLocked ? '这个窗口已用过 cc；如需换模式，请新建窗口。' : MODE_HINT[mode]}
+                {modeLocked ? '这个窗口已开始对话；如需换模式，请新建窗口。' : isGpt ? windowHint(engine, mode) : MODE_HINT[mode]}
               </div>
             </>
           ) : null}

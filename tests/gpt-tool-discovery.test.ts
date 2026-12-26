@@ -37,3 +37,22 @@ it('bounds parallel discovery and preserves config order, failure isolation and 
   await runtime.close()
   expect(state.closed).toBe(5)
 })
+
+it('keeps Room in chat and excludes it from work discovery and execution', async () => {
+  const { openGptTools } = await import('@/app/lib/gptSubscription/tools')
+  const signal = new AbortController().signal
+  const chat = await openGptTools('chat', {}, signal, { background: false, personaId: 'p' })
+  const work = await openGptTools('work', {}, signal, { background: false, personaId: 'p', work: true })
+  try {
+    expect(chat.roomEnabled).toBe(true)
+    expect(work.hasRoom).toBe(false)
+    const name = chat.namespaces[0].tools[0].name
+    expect(work.namespaces.flatMap(group => group.tools.map(t => t.name))).not.toContain(name)
+    const emit = vi.fn()
+    await work.execute([{ type: 'function_call', call_id: 'r', name, arguments: '{}' }], emit, () => null)
+    expect(emit.mock.calls.at(-1)?.[0].status).toBe('denied')
+  } finally {
+    await chat.close()
+    await work.close()
+  }
+})

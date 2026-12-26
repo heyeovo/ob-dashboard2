@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server'
 import { applyRuntimeSettings, getSessionStats, peekSession } from '@/app/lib/ccSession'
-import { getConversationSession, patchConversationSessionState } from '@/app/lib/havenTurns'
-import type { HandoffSnapshot } from '@/app/lib/cc/handoffSnapshot'
+import { getConversationSession, listTurns, patchConversationSessionState } from '@/app/lib/havenTurns'
+import { hasHandoffChat, type HandoffSnapshot } from '@/app/lib/cc/handoffSnapshot'
 import { isDeepStrictEqual } from 'node:util'
 import { ccLaneId } from '@/app/lib/cc/ccOptions'
 import { getGptModelCapabilities } from '@/app/lib/gptSubscription/modelCapabilities'
@@ -32,11 +32,24 @@ export async function POST(request: NextRequest) {
   if (body.engine === 'gpt_subscription') {
     const personaId = String(body.persona_id || '').trim()
     const model = typeof body.model === 'string' ? body.model.trim() : ''
-    if (!personaId || !model || model.length > 200) {
+    const creating = body.background_snapshot !== undefined
+    if (creating && (body.handoff_snapshot !== undefined || body.from_session_id != null
+      || body.chat_turns !== undefined || (body.mode !== 'chat' && body.mode !== 'work'))) {
+      return Response.json({ ok: false, error: '新对话只能带入所选背景' }, { status: 400 })
+    }
+    if (!personaId || (!model && !(creating && body.model === '' && !body.effort)) || model.length > 200) {
       return Response.json({ ok: false, error: 'GPT 线路需要 persona_id 和有效 model' }, { status: 400 })
     }
     const current = await getConversationSession(sessionId)
     if (!current.ok) return Response.json({ ok: false, error: current.error }, { status: 502 })
+    const mode = body.mode === undefined ? current.session?.mode || 'chat' : body.mode
+    if (mode !== 'chat' && mode !== 'work') return Response.json({ ok: false, error: '模式无效' }, { status: 400 })
+    if (mode === 'work' && body.handoff_snapshot !== undefined) {
+      return Response.json({ ok: false, error: 'GPT 换窗只新建闲聊窗口' }, { status: 400 })
+    }
+    if (mode === 'work' && hasHandoffChat(current.session?.handoff_snapshot)) {
+      return Response.json({ ok: false, error: '带有旧聊天记录的窗口不能改为 GPT 工作窗口' }, { status: 409 })
+    }
     const effort = body.effort === undefined
       ? (current.session?.gpt_subscription_overrides?.model === model ? current.session.gpt_subscription_overrides.effort || '' : '')
       : body.effort
@@ -46,17 +59,21 @@ export async function POST(request: NextRequest) {
     if (effort && !(await getGptModelCapabilities(model))?.reasoningEfforts?.includes(effort)) {
       return Response.json({ ok: false, error: '当前模型未确认支持所选力度，请刷新模型列表' }, { status: 400 })
     }
-    const snapshot = body.handoff_snapshot as Partial<HandoffSnapshot> | undefined
+    const snapshot = (creating ? body.background_snapshot : body.handoff_snapshot) as Partial<HandoffSnapshot> | undefined
     if (snapshot !== undefined) {
       if (!snapshot || snapshot.version !== 1 || typeof snapshot.content !== 'string'
         || !Array.isArray(snapshot.items) || !snapshot.stats || typeof snapshot.stats !== 'object'
         || Array.isArray(snapshot.stats)) {
         return Response.json({ ok: false, error: '换窗资料无效' }, { status: 400 })
       }
+      if (creating && (hasHandoffChat(snapshot) || snapshot.items.some(item =>
+        !item || !['daily_review', 'pinned', 'recent', 'feel', 'journal'].includes(item.kind)))) {
+        return Response.json({ ok: false, error: '新对话不能带入旧窗口聊天记录' }, { status: 400 })
+      }
       if (current.session) {
         const saved = current.session
-        if (saved.persona_id === personaId && saved.local_engine_preference === 'gpt_subscription'
-          && saved.gpt_subscription_overrides?.model === model && saved.mode === 'chat'
+        if (!saved.deleted_at && saved.persona_id === personaId && saved.local_engine_preference === 'gpt_subscription'
+          && (saved.gpt_subscription_overrides?.model || '') === model && saved.mode === mode
           && (saved.gpt_subscription_overrides?.effort || '') === effort
           && isDeepStrictEqual(saved.handoff_snapshot, snapshot)) {
           return Response.json({ ok: true, applied: false, session: saved })
@@ -64,10 +81,15 @@ export async function POST(request: NextRequest) {
         return Response.json({ ok: false, error: '目标窗口已存在，未覆盖设置' }, { status: 409 })
       }
     }
+    if (creating || mode !== (current.session?.mode || 'chat')) {
+      const history = await listTurns(sessionId, { limit: 1 })
+      if (!history.ok || history.turns.length) return Response.json({ ok: false, error: '请新建独立窗口' }, { status: 409 })
+    }
     const result = await patchConversationSessionState({
       sessionId, personaId, localEnginePreference: 'gpt_subscription',
-      gptSubscriptionOverrides: { model, ...(effort ? { effort } : {}) }, expectedStateVersion: current.session?.state_version ?? 0,
-      ...(snapshot === undefined ? {} : { mode: 'chat', dailyReviewEnabled: false, handoffSnapshot: snapshot as HandoffSnapshot }),
+      ...(body.mode === undefined ? {} : { mode }),
+      gptSubscriptionOverrides: model ? { model, ...(effort ? { effort } : {}) } : {}, expectedStateVersion: current.session?.state_version ?? 0,
+      ...(snapshot === undefined ? {} : { mode, dailyReviewEnabled: false, handoffSnapshot: snapshot as HandoffSnapshot }),
     })
     if (!result.ok) return Response.json({ ok: false, error: result.error }, { status: result.httpStatus || 502 })
     return Response.json({ ok: true, applied: false, session: result.session })

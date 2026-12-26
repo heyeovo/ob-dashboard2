@@ -125,12 +125,15 @@ export default function CcChatOverlays({ scope }: { scope: CcChatScope }) {
         <CcHandoffDialog
           fromSessionId={handoffOpen.fromSessionId}
           currentMode={chat.mode}
-          chatOnly={chat.effectiveEngine === 'gpt_subscription'}
+          currentEngine={chat.effectiveEngine}
+          isRemote={chat.isRemote === true}
           personaId={people.active.id}
           onConfirm={async payload => {
-            if (!await chat.startWithHandoff(payload)) return
+            const result = await chat.startWithHandoff(payload)
+            if (!result) return
             setHandoffOpen(null)
             setMobileView('chat')
+            if (result === 'configure-gpt') setWinSetOpen(true)
           }}
           onClose={() => setHandoffOpen(null)}
         />

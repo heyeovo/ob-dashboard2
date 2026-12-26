@@ -19,6 +19,10 @@ async function read<T extends GptConnectionResponse | GptModelsResponse>(
   } catch { return failure() }
 }
 
+export function readGptModels(signal: AbortSignal) {
+  return read<GptModelsResponse>('models', signal)
+}
+
 export function useGptConnection(enabled: boolean) {
   const [connection, setConnection] = useState<GptConnectionResponse | null>(null)
   const [models, setModels] = useState<GptModelsResponse | null>(null)
@@ -35,7 +39,7 @@ export function useGptConnection(enabled: boolean) {
     if (!mounted.current || ac.signal.aborted || generation.current !== id) return
     setConnection(state)
     if (gptConnectionReady(state)) {
-      const catalogue = await read<GptModelsResponse>('models', ac.signal)
+      const catalogue = await readGptModels(ac.signal)
       if (!mounted.current || ac.signal.aborted || generation.current !== id) return
       setModels(catalogue)
     }
