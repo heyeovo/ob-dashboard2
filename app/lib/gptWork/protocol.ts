@@ -54,11 +54,12 @@ export function nativeTool(event: WorkEvent): CcToolEvent | null {
   const item = p.item as Record<string, unknown> | undefined
   if (!item || !['commandExecution', 'fileChange', 'mcpToolCall', 'dynamicToolCall', 'plan'].includes(String(item.type))) return null
   const complete = event.message?.method === 'item/completed'
-  const failed = item.status === 'failed' || item.success === false || (typeof item.exitCode === 'number' && item.exitCode !== 0)
+  const declined = item.status === 'declined'
+  const failed = declined || item.status === 'failed' || item.success === false || (typeof item.exitCode === 'number' && item.exitCode !== 0)
   const contents = Array.isArray(item.contentItems) ? item.contentItems.map(part => part.text || '').join('\n') : undefined
   return { id: String(item.id), name: item.type === 'commandExecution' ? 'Bash' : item.type === 'fileChange' ? 'Edit' : String(item.displayName || item.tool || item.type),
     input: item.type === 'commandExecution' ? { command: item.command, cwd: item.cwd } : item.displayArguments || item.arguments || item.changes || item,
     status: complete ? failed ? 'error' : 'completed' : 'running',
     result: typeof item.aggregatedOutput === 'string' ? item.aggregatedOutput : contents ?? (complete ? JSON.stringify(item.result || item.changes || '') : undefined),
-    ...(failed ? { error: '工具执行失败，请核对输出' } : {}), durationMs: typeof item.durationMs === 'number' ? item.durationMs : undefined }
+    ...(failed ? { error: declined ? '已拒绝操作' : '工具执行失败，请核对输出' } : {}), durationMs: typeof item.durationMs === 'number' ? item.durationMs : undefined }
 }

@@ -1,5 +1,5 @@
 import { parseWakeOps, type WakeDisplayOp } from './wakeDisplay'
-import { gptErrorNote, gptOutcomeNote, normalizeGptUsage, normalizeGptContext, normalizeGptElapsed } from './gptPresentation'
+import { isGptQuotaError, gptErrorNote, gptOutcomeNote, normalizeGptUsage, normalizeGptContext, normalizeGptElapsed } from './gptPresentation'
 // /cc 聊天页的历史数据转换（9.5 从 useCcChat 原样抽出，纯函数，可单独测）。
 //
 // Haven 的一轮（user + assistant 一行）→ 界面上的消息；raw_json 里的
@@ -227,6 +227,7 @@ export function parseTurnRaw(rawJson: string | undefined): {
   gptElapsedMs?: CcMessage['gptElapsedMs']
   gptOutcome?: CcMessage['gptOutcome']
   gptFailureNote?: string
+  gptQuotaExceeded?: boolean
   providerId: string
   providerLabel: string
   laneId: string
@@ -335,24 +336,39 @@ export function parseTurnRaw(rawJson: string | undefined): {
     return []
   })
   const displaySegments = normalizeDisplaySegments(raw.display_segments)
-  if (raw.engine === 'gpt_subscription') {
-    const outcome = raw.outcome === 'completed' ? 'completed' : raw.outcome === 'cancelled' ? 'cancelled' : 'failed'
-    const error = raw.generation_error && typeof raw.generation_error === 'object'
-      ? raw.generation_error as Record<string, unknown> : null
-    return { ...empty, engine: 'gpt_subscription', model: typeof raw.model === 'string' ? raw.model : '',
-      tools, process, displaySegments: displaySegments?.segments || null,
-      gptUsage: normalizeGptUsage(raw.usage), gptOutcome: outcome, interrupted: outcome !== 'completed',
-      gptContext: normalizeGptContext(raw.context), gptElapsedMs: normalizeGptElapsed(raw.elapsed_ms),
-      gptFailureNote: error && typeof error.message === 'string'
-        ? gptErrorNote({ message: error.message, action: typeof error.action === 'string' ? error.action : undefined }) : undefined,
-      recall: normalizeRecall(raw.recall, true) }
-  }
   const rawWake = raw.agent_wake && typeof raw.agent_wake === 'object'
     ? raw.agent_wake as Record<string, unknown>
     : null
   const rawNextWake = raw.next_wake && typeof raw.next_wake === 'object'
     ? raw.next_wake as Record<string, unknown>
     : null
+  const wake = {
+    agentWake: rawWake
+      ? {
+          cause: String(rawWake.cause || 'cache_keepalive'),
+          at: String(rawWake.at || ''),
+          status: String(rawWake.status || '').trim() || undefined,
+          delivery: rawWake.delivery === 'quiet' || rawWake.delivery === 'loud' ? rawWake.delivery as 'quiet' | 'loud' : undefined,
+        }
+      : null,
+    wakeOps: parseWakeOps(raw.wake_ops),
+    nextWake: rawNextWake && typeof rawNextWake.at === 'string' && rawNextWake.at
+      ? { at: rawNextWake.at, reason: String(rawNextWake.reason || '') }
+      : null,
+  }
+  if (raw.engine === 'gpt_subscription') {
+    const outcome = raw.outcome === 'completed' ? 'completed' : raw.outcome === 'cancelled' ? 'cancelled' : 'failed'
+    const error = raw.generation_error && typeof raw.generation_error === 'object'
+      ? raw.generation_error as Record<string, unknown> : null
+    return { ...empty, ...wake, engine: 'gpt_subscription', model: typeof raw.model === 'string' ? raw.model : '',
+      tools, process, displaySegments: displaySegments?.segments || null,
+      gptUsage: normalizeGptUsage(raw.usage), gptOutcome: outcome, interrupted: outcome !== 'completed',
+      gptContext: normalizeGptContext(raw.context), gptElapsedMs: normalizeGptElapsed(raw.elapsed_ms),
+      gptQuotaExceeded: outcome === 'failed' && !!error && isGptQuotaError(error),
+      gptFailureNote: error && typeof error.message === 'string'
+        ? gptErrorNote({ message: error.message, code: String(error.code || ''), action: typeof error.action === 'string' ? error.action : undefined }) : undefined,
+      recall: normalizeRecall(raw.recall, true) }
+  }
   return {
     thinking: typeof raw.thinking === 'string' ? raw.thinking : '',
     tools,
@@ -386,18 +402,7 @@ export function parseTurnRaw(rawJson: string | undefined): {
         })
       : [],
     displaySegments: displaySegments?.segments || null,
-    agentWake: rawWake
-      ? {
-          cause: String(rawWake.cause || 'cache_keepalive'),
-          at: String(rawWake.at || ''),
-          status: String(rawWake.status || '').trim() || undefined,
-          delivery: rawWake.delivery === 'quiet' || rawWake.delivery === 'loud' ? rawWake.delivery : undefined,
-        }
-      : null,
-    wakeOps: parseWakeOps(raw.wake_ops),
-    nextWake: rawNextWake && typeof rawNextWake.at === 'string' && rawNextWake.at
-      ? { at: rawNextWake.at, reason: String(rawNextWake.reason || '') }
-      : null,
+    ...wake,
   }
 }
 
@@ -443,12 +448,19 @@ export function metaOfTurns(turns: HavenTurnRow[]): {
   } | null
   ccSessionId: string
 } {
+  let wakeSessionId = ''
   for (let i = turns.length - 1; i >= 0; i -= 1) {
     if (turns[i].source === 'gpt_subscription') continue
     const rawJson = turns[i]?.raw_json
     if (!rawJson) continue
     try {
       const parsed = JSON.parse(rawJson) as Record<string, unknown>
+      const ccSessionId = typeof parsed.cc_session_id === 'string' ? parsed.cc_session_id : ''
+      // 唤醒可以更新接回点，但后台禁用联网，前台仍沿用上次手动聊天的窗口设置。
+      if (turns[i].turn_kind === 'agent_wake') {
+        wakeSessionId ||= ccSessionId
+        continue
+      }
       const s = parsed?.settings as Record<string, unknown> | undefined
       const settings = s
         ? {
@@ -463,14 +475,13 @@ export function metaOfTurns(turns: HavenTurnRow[]): {
                 : undefined,
           }
         : null
-      const ccSessionId = typeof parsed?.cc_session_id === 'string' ? parsed.cc_session_id : ''
       // 只要这轮带了任一新字段就用它；否则接着往前找老一点的轮
-      if (settings || ccSessionId) return { settings, ccSessionId }
+      if (settings || ccSessionId) return { settings, ccSessionId: wakeSessionId || ccSessionId }
     } catch {
       /* 解不出来接着往前找 */
     }
   }
-  return { settings: null, ccSessionId: '' }
+  return { settings: null, ccSessionId: wakeSessionId }
 }
 
 export function turnsToMessages(turns: HavenTurnRow[]): CcMessage[] {
@@ -523,6 +534,15 @@ export function turnsToMessages(turns: HavenTurnRow[]): CcMessage[] {
         }
       : null
     if (wakeEvent) out.push(wakeEvent)
+    if (wakeEvent && extra.engine === 'gpt_subscription' && !assistantText?.trim()
+      && extra.gptOutcome === 'completed' && !extra.tools.length) {
+      wakeEvent.engine = extra.engine
+      wakeEvent.gptUsage = extra.gptUsage
+      wakeEvent.gptElapsedMs = extra.gptElapsedMs
+      wakeEvent.nextWake = extra.nextWake || undefined
+      wakeEvent.wakeOps = extra.wakeOps
+      continue
+    }
     const attachments: CcAttachment[] = (t.attachments || []).map(item => {
       const kind = item.kind === 'file' ? 'file' : 'image'
       return {
@@ -570,7 +590,7 @@ export function turnsToMessages(turns: HavenTurnRow[]): CcMessage[] {
         gptUsage: extra.gptUsage,
         gptContext: extra.gptContext,
         gptElapsedMs: extra.gptElapsedMs,
-        gptOutcome: extra.gptOutcome,
+        gptOutcome: extra.gptOutcome, gptQuotaExceeded: extra.gptQuotaExceeded,
         interrupted: extra.interrupted || undefined,
         interruptedReason: extra.interruptedReason,
         engine: extra.engine || (t.source === 'gpt_subscription' ? 'gpt_subscription' : t.source === 'selfhost' ? 'selfhost' : t.source === 'cc' ? 'cc' : undefined),

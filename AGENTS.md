@@ -69,6 +69,7 @@ for r in /workspace/dashboard /workspace/haven; do cd $r && git fetch -q --prune
 ## 设计与组件
 
 - 动 UI 前完整读 `DESIGN.md`。优先复用现有组件；颜色、边框、背景、圆角、阴影和动效必须用现有设计 Token，禁止硬编码或自行拼装重复组件。缺语义 Token 时先更新 `globals.css` 和 `DESIGN.md` 再用
+- GPT 共享额度提示统一用 GptNotice，在手聊与主动唤醒中显示中文原因。仅确认保存时显示保存结果，保留保存核对入口。
 - GPT 消息复用原 token 操作栏与明细样式，不另加来源/用量行；模型来源和上下文入口服从现有运行信息开关，token 服从 Token 开关。GPT 的输入估算、真实 token、耗时及未知值边界见 `docs/reference.md`「GPT 订阅聊天」。
 - 字号只用 `DESIGN.md` 的命名档位类，不再写 `text-[Npx]`；标题、正文、小字各由独立系数缩放
 - 移动端优先：新功能和样式调整先保证手机端体验
@@ -85,6 +86,8 @@ for r in /workspace/dashboard /workspace/haven; do cd $r && git fetch -q --prune
 - 导航：桌面 `SideRail`，手机 `BottomTabBar` 底部 5 Tab（主页 / 记忆库 / 聊天 / 工作台 / 设置），全站 `MobileShell` 包裹（挂载独立 `DeviceActivityReporter`，仅主屏 standalone 经登录 Cookie 上报我们家的可见/隐藏事件）；记忆库顶栏用共享 `MemoryViewSwitch` 薄玻璃药丸切换时间线 / 记忆格；手机点聊天 Tab 回 `/cc` 对话列表，session deep link 直接进聊天；主页抽屉「家里的其他房间」有游戏室 `/games`，跑团 `/trpg` 从这里进（以后剧情模式也放这里）；设置聚合页按常用、记忆与引擎、数据分组，外观在 `/settings/appearance`
 - 全站外观由 `AppearanceProvider` 即时预览并保存到 Haven，`RainLayer` 在效果开启时挂载；背景图和配置均以 Haven 为事实源，`localStorage` 仅镜像缓存。固定导航外框可用玻璃模糊，长列表卡片和聊天气泡不逐项模糊
 - Next.js 16 动态路由 params 是 Promise：`const { id } = await params`。这版 Next.js 有破坏性变更，写之前查 `node_modules/next/dist/docs/` 里的对应文档
+
+- 本窗口设置的主动唤醒页签按当前线路复用 `CcAgentWakeSettings`；窗口与全局提示词入口共用 `WakePromptEditor`，按引擎分别保存。
 
 ## cc 数据持久化（硬规矩）
 

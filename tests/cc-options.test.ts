@@ -237,6 +237,18 @@ describe('cc 基础提示词渠道一致性', () => {
     expect(await canUse('Bash', { command: 'ls -la' }, meta)).toEqual({ behavior: 'allow' })
   })
 
+  it('后台关闭 MCP 后拒绝普通工具，保留独立唤醒工具', async () => {
+    beginAgentWakeTurn('prompt-test', 'background', 10, true, 3, [], '', false)
+    try {
+      const options = buildCcOptions(config('chat'), null)
+      const hook = options.hooks!.PreToolUse![0].hooks[0]
+      for (const [tool_name, permissionDecision] of [['mcp__fixture__read', 'deny'], ['mcp__ombre_agent_wake__set_agent_wake', 'allow']]) {
+        expect(await hook({ hook_event_name: 'PreToolUse', tool_name, tool_input: {} } as never,
+          undefined, { signal: new AbortController().signal })).toMatchObject({ hookSpecificOutput: { permissionDecision } })
+      }
+    } finally { endAgentWakeTurn('prompt-test') }
+  })
+
   it('后台：只读命令放行，清单里的拒，不进入浏览器批准流程', async () => {
     beginAgentWakeTurn('prompt-test', 'background')
     try {

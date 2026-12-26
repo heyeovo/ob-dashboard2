@@ -42,6 +42,7 @@ import type { CcPermKind } from '@/app/lib/ccChannel'
 import {
   getCcTurnExecutionMode,
   isSetAgentWakeTool,
+  wakeMcpDisabled,
 } from '@/app/lib/cc/agentWakeTool'
 import { builtInMcpServerNames, builtInMcpServers } from '@/app/lib/cc/builtInMcp'
 import { classifyBash, type BashVerdict } from '@/app/lib/cc/bashPolicy'
@@ -443,7 +444,7 @@ export function buildCcOptions(config: TurnConfig, resumeFrom: string | null): O
   const askPermission: NonNullable<Options['canUseTool']> = async (toolName, input, meta) => {
     if (isSetAgentWakeTool(toolName)) return { behavior: 'allow' }
     if (isMcpTool(toolName)) {
-      const policy = await windowMcpPermissionForTool(toolName, sessionId)
+      const policy = wakeMcpDisabled(sessionId) ? 'deny' : await windowMcpPermissionForTool(toolName, sessionId)
       if (policy === 'allow') return { behavior: 'allow' }
       if (policy === 'deny') {
         return { behavior: 'deny', message: '这个 MCP 服务当前设为禁止使用。' }
@@ -624,7 +625,7 @@ function buildCcHooks(config: TurnConfig): Options['hooks'] {
             // MCP 权限以 Home 管理页为准。显式在 hook 层定 allow/ask/deny，
             // 避免 SDK 把某些“看起来安全”的工具直接放行、绕过 canUseTool。
             if (isMcpTool(name)) {
-              const policy = await windowMcpPermissionForTool(name, sessionId)
+              const policy = wakeMcpDisabled(sessionId) ? 'deny' : await windowMcpPermissionForTool(name, sessionId)
               return {
                 hookSpecificOutput: {
                   hookEventName: 'PreToolUse' as const,

@@ -31,7 +31,7 @@ production 必须配置以下六项：
 | `app/bucket/[id]/` | 单个记忆桶的独立详情页（深链接用；日常查看走 `BucketDetailDrawer`） |
 | `app/graph/` | 关系图谱：桶之间关联边的力导向图 |
 | `app/persona/` | Persona 中心：当前内在状态指标、运行状态与最近 persona 事件（情绪系统已停，数据可能不再更新） |
-| `app/prompts/` | 提示词页：后台任务（自动打标、记忆合并、日回顾、周轨迹）的提示词与权重配置，CC 唤醒说明 / 工具说明，从设置进入 |
+| `app/prompts/` | 提示词页：后台任务（自动打标、记忆合并、日回顾、周轨迹）的提示词与权重配置，CC 和 GPT 独立唤醒说明 / 工具说明，从设置进入 |
 | `app/import/` | 导入历史聊天 / 记忆，显示导入进度与新建数量，从设置进入；cc 窗口导入另在 `app/cc/import/` |
 | `app/trash/` | 回收站：已删除桶的查看与恢复，从设置进入 |
 | `app/artifacts/` / `app/artifacts/[name]/` | 小作品：`yanzhi's files/artifacts` 下的页面列表与全屏查看（`ArtifactPlayer` 沙箱），从工作台进入 |
@@ -51,11 +51,11 @@ production 必须配置以下六项：
 | `app/recall-lens/` | 召回透镜（按 session 查看 necessity、统一 relevance、utility 三档、最终生效单卡结果、完整审核候选、保留资格但未获单卡位的候选、检索来源/检索分/无 freshness 排序分，以及 explicit/contextual 语义查询故障降级证据） |
 | `app/settings/` | 设置聚合页按常用、记忆与引擎、数据三组提供 10 个入口；外观行即时显示当前主题与背景状态，底部退出登录需确认。子页保留各自配置功能 |
 | `app/settings/appearance/` | 外观设置：杏雾/樱粉/雾蓝/夜四主题、背景（含背景浓度、照片强调色跟随主题 / 图片）、玻璃强度、标题字体、字号、雨痕；「聊天显示」两个本机开关语义不变 |
-| `app/impressions/` | 日回顾：默认周条，可展开月历，过去空白日可补写 |
+| `app/impressions/` | 日回顾：默认周条，可展开月历，过去空白日可补写。补写与重写显示日期和已等待秒数，成功后按返回日期更新。设置 → 自动化与状态 → 独立日回顾可选 API、Claude Pro 或 GPT 订阅，手动切片共用，周轨迹不变 |
 | `app/journal/` | 日记本按月阅读；月份名只取钉选「YYYY年关系时间线」桶的正文；列表与 `[id]` 阅读页共用允许丢失的模块缓存，先显示缓存再后台刷新，返回列表恢复搜索与滚动位置；单篇原地编辑、前后篇与删除 |
 | `app/journey/` | 关系轨迹页 |
 | `app/components/` | 共享组件 |
-| `app/api/` | API 路由（大部分透传 Haven）；`cc-chat-gpt` 为独立 GPT runner，文字、单张图片、停止、SSE 接回及保存核对见下方 GPT 契约；`cc-session-settings` 持久化各引擎独立设置并初始化 GPT 换窗，GPT 不调用 Claude runtime；`gpt-subscription/[operation]` 提供 Cookie 认证的授权掩码与模型目录代理，只开放 connection GET/POST、connections GET、models GET；`edit-bucket` 保留上游状态码并转换非 JSON 错误；`bucket/[id]/comments/[commentId]` 代理单条年轮修改/删除；`health` 在排空期间返回 503；`cc-chat` / `cc-chat-selfhost` 在固定模式沿用 handoff，新轮次排空时返回 `503 server_draining`（3 秒后重试），新容器遇到旧实例 11 分钟内的会话标记返回 `409 previous_instance_finishing`（5 秒后重试），已有 CC 同 request_id 可重放/接上；压缩、GC、rolling recovery 同样受门禁；`automation-pro-runner` 排空返回可重试 503（Haven 同次任务自动重试限制见 CC-09）；`cc-chat` stats 返回 `active_turn`，`cc-chat/attach` 按 SSE `id` / `after_seq` 补齐缓冲并订阅实时事件；浏览器断线只移除订阅，显式丢弃轮次才取消进程内队列与 Pro 文件锁等待，跨进程锁记录宿主机和 PID，同机持有进程死亡时立即回收；滚动模式的原文从每窗口／lane 的只追加原生存档按天筛选，日回顾、冻结钉选桶和日记仍放入背景 Context；`cc-rolling-recovery` 仅在原生存档、持久 revision 与原生 transcript 均不可用且用户精确确认窗口时，把全量 Haven 正文初始化为新存档，再物化当前 raw 日期的 seed，以旧 session ID + state version CAS 切换当前活跃 lane；`cc-rolling-state` 只读返回当前 lane/revision 的精确每日处理凭据（Haven 不受最近 50 轮限制，缺失为 null）；`cc-context-audit` 同样使用精确凭据，只读显示存档及按天筛选结果、当前持久 transcript、请求前保存的 system prompt 与去密后的模型表面诊断，不生成 revision 或修改指针；`cc-agent-wake-prompt` 异步代理 Haven `/gateway/api/cc/agent-wake-prompt` 读写与恢复默认，保存/恢复后清进程缓存；`cc-agent-wake` 以 CAS 管理当前窗口 wake/silence/Bark 开关；`cc-agent-wake-runner` 以独立 Bearer 接受 Haven 的持久 wake callback（含 `agent_followup`、多闹钟拼接 reason 与 `pending_alarms`），认证失败时暂停该窗口自动唤醒并返回一小时 `Retry-After`，Pro 额度耗尽时同样返回一小时退避但不保存额度提示为 wake 消息；`cc-notifications` 服务端代理 Bark 掩码配置、最近状态与测试推送；`cc-turns` 支持按 `after_round_id`、`chat_days` 读取消息，并通过 `days=1` 按 profile/session 查询不含正文的月历日期与轮数，读写滚动上下文（保存时由服务端重取钉选桶快照，读取失败不保存；快照正文变化也生成 revision）、主窗置顶，并以 `offset + total` 分页区分活动/软删除窗口；读取 `context_days` 时同时取得 Haven 按日汇总的正文、工具、附件、召回、thinking、时间戳、消息框架、agent wake token 预估及未知附件数，其中 attachment_image_tokens 为 attachments 的子集，缺失按 0，不重复加进 total；严格轮次提交会同步 `recalled_bucket_ids`、`created_bucket_ids` 和 `breath_bucket_ids` 给 Haven 隔离账本；`conversation-slices` 以 Dashboard Cookie 代理 Haven 的离线切片检查、额度估算和任务/人工反馈接口，不参与召回或 Context |
+| `app/api/` | API 路由（大部分透传 Haven）；`cc-chat-gpt` 为独立 GPT runner，文字、每轮最多 4 张图片、停止、SSE 接回及保存核对见下方 GPT 契约；`cc-session-settings` 持久化各引擎独立设置并初始化 GPT 换窗，GPT 不调用 Claude runtime；`gpt-subscription/[operation]` 提供 Cookie 认证的授权掩码与模型目录代理，只开放 connection GET/POST、connections GET、models GET；`edit-bucket` 保留上游状态码并转换非 JSON 错误；`bucket/[id]/comments/[commentId]` 代理单条年轮修改/删除；`health` 在排空期间返回 503；`cc-chat` / `cc-chat-selfhost` 在固定模式沿用 handoff，新轮次排空时返回 `503 server_draining`（3 秒后重试），新容器遇到旧实例 11 分钟内的会话标记返回 `409 previous_instance_finishing`（5 秒后重试），已有 CC 同 request_id 可重放/接上；压缩、GC、rolling recovery 同样受门禁；`automation-pro-runner` 排空返回可重试 503（Haven 同次任务自动重试限制见 CC-09）；`cc-chat` stats 返回 `active_turn`，`cc-chat/attach` 按 SSE `id` / `after_seq` 补齐缓冲并订阅实时事件；浏览器断线只移除订阅，显式丢弃轮次才取消进程内队列与 Pro 文件锁等待，跨进程锁记录宿主机和 PID，同机持有进程死亡时立即回收；滚动模式的原文从每窗口／lane 的只追加原生存档按天筛选，日回顾、冻结钉选桶和日记仍放入背景 Context；`cc-rolling-recovery` 仅在原生存档、持久 revision 与原生 transcript 均不可用且用户精确确认窗口时，把全量 Haven 正文初始化为新存档，再物化当前 raw 日期的 seed，以旧 session ID + state version CAS 切换当前活跃 lane；`cc-rolling-state` 只读返回当前 lane/revision 的精确每日处理凭据（Haven 不受最近 50 轮限制，缺失为 null）；`cc-context-audit` 同样使用精确凭据，只读显示存档及按天筛选结果、当前持久 transcript、请求前保存的 system prompt 与去密后的模型表面诊断，不生成 revision 或修改指针；`cc-agent-wake-prompt` 按 engine=cc（默认）或 gpt 代理 Haven 同引擎唤醒提示词读写与恢复默认，仅 CC 更新后热加载 Claude 工具；`cc-agent-wake` 以 CAS 管理当前窗口 wake/silence/Bark 开关；`cc-agent-wake-runner` 以独立 Bearer 接受 Haven 的持久 wake callback（含 `agent_followup`、多闹钟拼接 reason 与 `pending_alarms`），认证失败时暂停该窗口自动唤醒并返回一小时 `Retry-After`，Pro 额度耗尽时同样返回一小时退避但不保存额度提示为 wake 消息；`cc-notifications` 服务端代理 Bark 掩码配置、最近状态与测试推送；`cc-turns` 支持按 `after_round_id`、`chat_days` 读取消息，并通过 `days=1` 按 profile/session 查询不含正文的月历日期与轮数，读写滚动上下文（保存时由服务端重取钉选桶快照，读取失败不保存；快照正文变化也生成 revision）、主窗置顶，并以 `offset + total` 分页区分活动/软删除窗口；读取 `context_days` 时同时取得 Haven 按日汇总的正文、工具、附件、召回、thinking、时间戳、消息框架、agent wake token 预估及未知附件数，其中 attachment_image_tokens 为 attachments 的子集，缺失按 0，不重复加进 total；严格轮次提交会同步 `recalled_bucket_ids`、`created_bucket_ids` 和 `breath_bucket_ids` 给 Haven 隔离账本；`conversation-slices` 以 Dashboard Cookie 代理 Haven 的离线切片检查、额度估算和任务/人工反馈接口，不参与召回或 Context |
 | `app/api/cc-chat-gpt-work/` | 工作窗口的受理、状态、审批与停止，见[GPT 独立工作窗口](#gpt-独立工作窗口)。 |
 | `app/api/appearance/` | 服务端代理 Haven 外观配置与单张背景图；GET 首屏读取失败回默认值，POST 保存白名单 normalize 后的配置，图片 GET/POST/DELETE 经 Dashboard 登录保护且不暴露 Haven Bearer |
 | `app/api/device-events/self/` | 必须登录 Cookie 的 PWA 写入口，服务端固定 home / 我们家 / pwa；MobileShell 挂载独立 DeviceActivityReporter，仅 standalone 上报 visibilitychange / pagehide，同状态 30 秒去重 |
@@ -70,6 +70,8 @@ production 必须配置以下六项：
 ## cc 数据持久化契约
 
 - 同窗口 CC API 中转站切换由 `app/lib/cc/providerSwitch.ts` 在下一次发言时处理。按 Haven 已保存的最近 CC 线路，从上一 API 会话派生独立的新原生会话。保留有效的双方消息、工具调用与结果、已注入的记忆和媒体，不携带上游专属的思考块。切回旧站也从最近进度接续。滚动窗口仍按当前日期设置筛选，切换不修改原线路的存档。缺少可恢复的原生来源时停止并提示。
+- GPT 聊天页随历史与增量刷新读取 session.gpt_wake_failure（quota / failed），没有新增轮次也更新，清除后隐藏。提示不写入时间线，不触发重试。
+- CC 后台唤醒（含静默轮次）按实际执行线路提交。Haven 根据 `raw.cred_mode` 和 `raw.provider_id` 更新线路，`cc_lane_id` 不能替代中转站编号。保存本轮 SDK 返回的 `cc_session_id`、滚动版本与重建凭据，并保留模型、推理强度和思考开关。没拿到会话编号时沿用 Haven 已有的恢复指针。重新打开窗口使用最新接回点，联网设置仍取前台轮次。
 - Pro 与其他引擎仍沿用原有衔接方式。原生会话未覆盖的跨引擎对话以 `<上次聊到这里>` 文本块注入当前 user 消息。每轮开头单独一行标 `[YYYY-MM-DD HH:mm]` 北京时间，下面接双方正文，轮与轮之间空行；取该轮 Haven `created_at` 保存时间，不表示各自发送时刻。缺失或无效时间不标注；工具调用和结果不在此正文块内。
 
 - 窗口 MCP 覆盖属于长期配置，存 Haven `conversation_sessions.mcp_overrides`（整份替换，最多 64 个合法 server name → boolean，空对象恢复跟随默认）；全局默认值存 Haven MCP 配置的 `servers[].defaultInWindows` / `builtInDefaults`，缺省 true。生效为全局开启且（本窗覆盖 ?? 默认带上）；全局关闭不能被本窗打开。Agent Wake 沿用自己的窗口开关，不参与覆盖。CC 前台、房间内调用及后台唤醒轮次共用窗口过滤，自建引擎也按相同窗口覆盖过滤远程 MCP；自动化 Pro runner 原本使用空 MCP 集合，继续不注入任何 MCP，CC 工具调用时重读 Haven 拒绝本窗禁用工具；权限读取失败拒绝调用。无覆盖且默认全带时保持原 MCP 定义 key、SDK 配置和 disallowedTools 字节一致；切换只影响有效集合变化窗口的下一轮缓存。
@@ -99,12 +101,14 @@ production 必须配置以下六项：
 - 请求终态账本 `turn-outcomes-v1.jsonl` 继续保留 UUID、request ID、终态、短原因和时间，服务于请求诊断；滚动存档迁移和 revision 重建不再读取或依赖它。召回隔离规则不变：原文期 `hold`、原文期 `breath`、最新 raw 日／当前 revision 已召回三类；内容离开 Context 且无其他隔离原因时重新获得召回资格。
 - 每个协作者可手动指定一个主窗，`pinned_at` 只用于列表置顶，不等同于滚动模式。软删除会清除主窗标记与该窗口 wake 记录；已删除窗口禁止通过后续 turn 隐式复活。
 - Claude Pro 最近额度按 profile 在 Haven 保存全局单条快照，各窗口共用并显示上次读取时间，新值覆盖旧值
+- GPT 唤醒从 raw_json.agent_wake 恢复短原因和静默标记。完成的 noop 无工具时用量显示在唤醒行，有工具时保留工具行及其用量，均服从 Token 开关。仅原文范围内带 gpt_noop_history=true 的新 noop 在手聊和后台历史中按 assistant 还原为 `[agent_wake_noop]` 加已有短原因，不生成用户消息。
 - CC 前台用户 turn 与后台 wake 共用进程内 `SessionTurnCoordinator` 和同一个长寿命 Agent SDK iterator：前台排队优先，后台遇到生成、压缩或待审批直接 deferred；后台取得锁后重新读取当前 Haven 窗口版本，且必须在 Claude transcript 同步与 Haven 严格追加全部完成后才释放会话锁，禁止前台消息在 wake 的 CAS 保存阶段插入。所有 Claude Pro 前台 turn 和 Pro 自动化共用账号级互斥，并在持久 `CLAUDE_CONFIG_DIR` 中使用跨进程/跨容器锁，Pro 后台 wake 遇到其他 Pro 调用时 deferred；回收会话必须调用 SDK `Query.close()` 终止底层 Claude CLI。subscription query 启动时只保存 `.credentials.json` 的不可逆指纹，每轮前发现文件已刷新就关闭旧 query，按原 Claude session 用新凭证 resume，不记录或输出凭证正文；任一 assistant/result 报 `authentication_failed` 或 401 时立即关闭旧 Query，认证错误不写成正常 assistant 记录，后台 wake 同时暂停到下一条用户消息并返回一小时退避；后台 wake 命中现有 `pro_limit` 判定时不写 conversation turn，把额度状态返回 runner 并使用一小时 `Retry-After`，普通前台仍保存用户原话和额度中断状态。后台只恢复 Haven 中 `cc_overrides.active_cred` 对应的最后活跃 lane、固定窗口 handoff、最新热更新提示词与该 lane 的 resume id。协作者提示词、工具或 MCP 定义变化都会更新 request-prefix 指纹，回收旧 iterator 后按原 Claude session `cold_resumed`；闲聊 custom 与工作 preset 都显式设置 `snapshot: false`，确保 SDK 续接旧会话时采用最新 system prompt，固定窗口 handoff 仍保持开窗快照；普通定义变化不复制 transcript。只有 transcript 控制格式版本升级时才一次性 `cold_rebased`：复制原生对话，移除 SDK system 控制记录和 user 文本中的旧 `<system-reminder>`，保留用户/助手正文、thinking、`tool_use`/`tool_result`，原 transcript 不改。内置 MCP 统一登记实例、模型可见定义和管理页目录；开关持久化在 Haven MCP JSON 中，无 URL 的内置服务也能在工具 · MCP 页面启停。`WebSearch` / `WebFetch` schema 在前台、后台及关闭联网开关时始终固定存在，实际联网权限按每轮状态在 `PreToolUse` 拒绝，避免模式切换产生 prompt-cache 分支；每轮只记录 prompt/tools/MCP/迁移版本/options hash、工具名称、lane、CC session 与 iterator 冷热状态，不记录提示词正文。`ombre_agent_wake` v1.3.0 不再提供 server instructions；完整 Wake 行为说明和调用规则合并进始终加载的 `set_agent_wake` 顶层工具 description，MCP 页面关闭后整个服务及说明都不进入上下文。每窗口最多 5 个主动闹钟，以 Haven `agent_wake_alarms` 为事实源；`next_agent_wake_at` / `wake_reason` 始终镜像最早一条，没有闹钟时为空。`set_agent_wake` 的 schedule 追加、cancel 带 alarm_id 逐条取消（不带时取消全部及 followup）、list 查询；工具每次返回本轮操作后的闹钟，北京时间显示。本轮 `wake_ops` 按调用顺序随 assistant 原文、usage、cache refresh、活动时间和 wake event 在 Haven 同一事务提交，失败不生效；旧 `wake_decision` 兼容一版。claim 记录已到期闹钟 ID 和按时间拼接的原因，成功 wake 只消耗已响闹钟，失败/deferred 保留；callback 携带剩余闹钟提示，原 claim/lease/CAS/调度策略不变。消息读取 `wake_ops`，旧 `next_wake` 历史继续显示；窗口设置只显示最近一条及多条时的「共 N 条」，取消按钮清空全部闹钟；后台禁止联网及所有需要人工批准的 MCP；Bash 与写文件按下面「工作模式放行规则」执行。唤醒三档只识别 trim 后正文开头的 marker，noop 优先；`[agent_wake_quiet]` 去掉开头标记后按正式主动消息保存，正文、process text 与 display_segments 不含控制标记，wake event 的 `delivery` 为 `quiet`；普通主动消息写 `loud`，noop 不写，旧记录缺省按响档显示。quiet 分隔线同一行追加「· 没有提醒你」，可见消息、缓存保活解除和 followup 与响档一致。No-op wake 可在固定 marker 后带一行最多 30 字的用户可见 skip reason；skip reason 写入 wake event，SDK thinking 留在 raw 历史；noop 命中时不保存含 marker 或仅空白的 process text，工具与房间事件保留。前端读取 agent_wake 历史时过滤以 `[agent_wake_noop]` 开头的 process text，兼容旧记录，不生成重复助手气泡。页面显示当前协作者和可选 no-op 原因，SDK thinking 使用独立折叠区，token usage 复用普通消息右下角入口与消耗明细。`set_agent_wake` reason 最多 50 字。Cache refresh 只在成功 result 的 usage 确认 cache read/write 后，按模型请求开始时间计算。
 - 正常用户 turn 成功提交时在 Haven 事务内只采样一次 conversation silence timer；下一条用户消息进入模型前原子取消尚未触发的 timer。缓存保活临时暂停会在下一条用户消息进入模型前解除，或在 Claude 正式主动消息成功保存时于同一 Haven 事务解除；后台 no-op、失败和 deferred 不解除。新 assistant 轮次保存版本化 `display_segments`，历史仍保留一轮一条原文；页面可见且空闲时按 round 游标增量刷新后台 wake 消息。
-- 唤醒提示词自定义以 Haven `gateway_state.db` 的 `cc_agent_wake_prompt` 单行表为唯一事实源，不读写 `.data/agent-wake-prompt.json`；组装模型工具表面之前 await 刷新，再同步读进程缓存，Haven 读取失败使用原始默认文本，不阻断对话。
-- Haven 每 30 秒按持久 `due_at` claim 后调用 `cc-agent-wake-runner`；Dashboard 只有取得同一 `SessionTurnCoordinator` 的后台门禁后才向 Haven 原子 begin。旧 schedule version、无效 silence 来源、重复 `wake_id`、busy/compacting/待审批、失败退避、过期 lease、24 小时无用户活动和滚动后台 turn 上限均在模型请求前处理；deferred 不生成 wake event。
-- GPT 订阅窗口在「窗口设置 → 主动唤醒」使用 Haven 中该窗口的 GPT 线路配置，复用原有主动闹钟、对话沉默检查、Followup、时间策略及 Bark 状态。GPT 可通过原有唤醒工具设置、列出或取消安排，后台仅可使用此唤醒工具。长沉默与每日随机分别开启，默认关闭。两档长沉默小时数默认 2 与 6，录入有效值后自动保存。新用户发送取消上一轮长沉默计时。只有对应的 GPT 前台回复成功完成并保存才开始计时，每档在同一段沉默各执行一次。采用新计时规则前的窗口从下一轮成功回复起算。随机按北京时间每天抽取两个机会，不要求先沉默，冲突当天顺延，过日作废。关掉某项保留设置，重新开启时沿用本段沉默及当天已抽取状态。低频心跳为独立开关，默认 90–150 分钟随机安排一次，北京时间 03:00–09:00 使用 180–240 分钟间隔，每日最多 6 次。若心跳附近 ±30 分钟有随机唤醒或 GPT 闹钟，该次心跳跳过并重新抽下一次。间隔、睡眠时段、上限与避让范围可按窗口配置。
-- `cc-agent-wake-runner` 对 GPT 使用窗口所选模型、原子请求登记及同窗门禁，旧 CC 保活在模型请求前跳过。GPT 后台正式消息继续走严格轮次保存与 Bark outbox，静默和跳过沿用现有标记。停止全部会关闭各类触发并取消闹钟与 Followup并取消正在运行的本实例 GPT 唤醒，Haven 会拒绝其他实例随后提交的已失效唤醒。真实调度启用条件见 Haven 部署说明。
+- 设置 → 提示词与本窗口设置 → 主动唤醒复用 WakePromptEditor。每个引擎全局一份，独立读写、恢复默认和维护进程缓存。CC 两段合入唤醒工具描述，GPT 唤醒说明只附在后台 developer 消息末尾，工具说明用于前后台唤醒工具。页面读取失败可重试，模型请求读取失败沿用该引擎最近成功值或默认文本。
+- Haven 每 30 秒按持久 `due_at` claim 后调用 `cc-agent-wake-runner`；Dashboard 只有取得同一 `SessionTurnCoordinator` 的后台门禁后才向 Haven 原子 begin。旧 schedule version、无效 silence 来源、重复 `wake_id`、busy/compacting/待审批、失败退避、过期 lease、用户闲置暂停和滚动后台 turn 上限均在模型请求前处理；deferred 不生成 wake event。
+- 「本窗口设置 → 主动唤醒」按当前窗口和线路共用一套设置。总开关关闭保留闹钟和分项配置，恢复时到期闹钟可能立即触发。彻底停止需确认，会清空闹钟与追问并关闭各触发项。自主闹钟与追问共用开关。两端均可单独开启每日两次随机唤醒、对话沉默检查、长沉默唤醒。长沉默从成功手聊起算，同一段沉默按两档时间各触发一次。
+- 原 GPT 独立心跳改为空闲保活。CC 以确认缓存读写的请求开始时间、GPT 以成功模型调用完成时间更新计时，包括 Noop。成功活动后预计下一次保活顺延。保活默认关闭，CC 默认 55 分钟、GPT 默认 40 分钟。可按线路修改间隔、北京自然日次数上限、睡眠暂停时段、用户闲置暂停时长。旧 GPT 心跳迁移、到期避让和后台上限见 Haven 唤醒契约。保活会使用模型额度，预计时间不保证命中。
+- `cc-agent-wake-runner` 对 GPT 使用窗口所选模型、原子请求登记及同窗门禁，只接受与当前引擎匹配的线路。GPT 后台正式消息继续走严格轮次保存与 Bark outbox，静默和跳过沿用现有标记。停止全部会关闭各类触发并取消闹钟与 Followup，并取消正在运行的本实例 GPT 唤醒，Haven 会拒绝其他实例随后提交的已失效唤醒。真实调度启用条件见 Haven 部署说明。
 - Bark profile 配置和密钥只存 Haven，Dashboard 读取只得到掩码；窗口设置只持久化 `bark_notification_enabled` 并显示该 scope 最近状态。可见 agent wake 与 outbox 在 Haven 同一事务提交，no-op 和普通前台回复不推送；通知复用已保存 `display_segments`，按渠道无关的 `agent_wake.delivery` 映射 Bark 级别：`quiet` 所有段 passive，`loud` / 缺省 / 非法值首条 active、后续 passive，支持持久重试、AES-128-CBC 正文加密和 `/cc?session_id=...` deep link。
 - 后台 wake 轮次在北京时间戳后追加一行天气（行内不写城市名，坐标只在代码里）（`app/lib/weather.ts`，Open-Meteo，3 秒超时、进程内缓存 20 分钟，属可丢运行态）；查不到整行不写，前台用户轮次不注入。手机使用记录刻意不注入唤醒轮次（2026-11-08 小羊定：言之想知道时自己用 Haven `device_activity` 工具查）；Haven `/api/device-events/digest` 保留备用。
 - CC 每轮 Context 快照优先采用 Agent SDK result 的 `modelUsage[当前模型].contextWindow`，同步本轮 usage 和本窗设置的百分比；缺值才按模型名回退到预置上限。selfhost 的 Context 预算另行计算。
@@ -122,11 +126,18 @@ production 必须配置以下六项：
 
 ### GPT 订阅聊天
 
+前台手聊在模型目录提供推理力度且所选或默认力度不为 none 时附加 reasoning.summary=auto，保留原 effort 选择。后台唤醒沿用原请求。仅把 Haven 的 thinking 摘要增量送入 CC 的过程时间线，沿用当前轮展开、历史折叠的规则。按每次模型请求到首段正文或该次流结束估算时长，含传输等待，不含工具执行。无摘要不显示。每轮最多接收 128 KiB 摘要，随 raw_json.process 保存和回放，记录过大时优先保留工具与正文。摘要不拼入 assistant_text 或后续轮次提示词，同轮工具续接沿用上游原生输出项。
+
+首字准备（2026-12-20）：前台和唤醒在同一轮内复用已读取的完整历史，按日滚动仍按原规则过滤、排序，绝不跨轮复用。前台 GPT 按配置顺序分组，每组最多同时连接 4 个 MCP 服务并发现工具，输出顺序、权限检查、实际调用和关闭流程保持原样。模型能力请求使用内部 `models?purpose=chat`，允许 Haven 按认证版本短暂复用模型目录；设置页手动刷新仍查上游。
+前台每轮首次非空正文在服务端记录一次 `[gpt-first-text]`，只有数字。总耗时为预检（含历史、图片及准入）、生成前准备、首次发起模型流到首段正文三段之和。准备耗时已含工具之前、工具发现和目录查询，不能重复相加。流阶段含 Gateway 传输及先于文字的工具续接（`stepsBeforeText`），不含手机网络和渲染。无正文、回放和后台唤醒不打此点。
+
 Haven默认将所有GPT聊天窗口和主动唤醒的上游调用统一使用WebSocket全量发送，无需配置窗口名单或关闭主动唤醒。Dashboard的SSE、完整上下文、工具执行和严格保存语义不变，不发送previous_response_id，不自动重试状态未知的模型或工具请求。连接、可信窗口隔离及审计证据的唯一契约见Haven `docs/reference.md`「GPT订阅授权与传输」；可选HTTP手动回退配置唯一维护在Haven `ENV_VARS.md`。默认行为随新版部署生效，不代表真实缓存收益已验收。
 
 #### MCP
 
-GPT 闲聊复用 Dashboard 的 MCP 管理和窗口 MCP 设置。配置中的 HTTP、SSE、stdio 服务、发送图片和言之文件内置 MCP 走同一执行链，按服务、子工具及窗口开关过滤，沿用自动允许、每次询问和拒绝。执行前重新读取窗口和工具权限。MCP 服务连接或权限失败由现有 Tools 区域显示。房间和主动唤醒由各自接入处理。
+GPT 主动唤醒与手聊共享上下文组装，后台不做新召回，历史图片跟随原消息。普通 MCP 后台授权按窗口线路独立控制（CC 默认开，GPT 默认关），独立唤醒工具不受此开关影响。GPT 关闭普通工具时不连接普通服务，仅在同进程同窗同协作者、55 分钟内且有效配置摘要一致时复用模型可见定义（最多 32 组，每组 512 KiB），不复用客户端和执行权限。打开后重新建立本轮工具运行环境，执行前复核窗口覆盖、服务配置、工具权限和唤醒开关，需人工确认的工具拒绝执行。两端 Noop 可附最多 30 字短话；静默留言使用 Bark passive，Noop 不推送。
+
+GPT 闲聊复用 Dashboard 的 MCP 管理和窗口 MCP 设置。配置中的 HTTP、SSE、stdio 服务、发送图片和言之文件内置 MCP 走同一执行链，按服务、子工具及窗口开关过滤，沿用自动允许、每次询问和拒绝。执行前重新读取窗口和工具权限。MCP 服务连接或权限失败由现有 Tools 区域显示。GPT 房间复用上述 CC 来访封存、门牌与开门显影。仅当前窗口自动允许 room 时加入滚动门牌，后台还需开启唤醒 MCP。房内需询问的调用直接拒绝，避免批准卡泄露参数。提供 room 时暂存紧邻的思考摘要，到正文或工具出现再判断是否公开。只列门牌且未定位具体房间时不挂靠任意房间。open 仅展示公开参数、开门结果与文件清单。沿用 GPT 工具轮数和参数、续接结果大小限制。
 
 Dashboard 只向模型提供可用工具定义。模型发起调用后，Dashboard 执行 MCP，按 call_id 把结果连同上一段模型输出续接给同一轮。每轮最多执行 8 次工具并续接 4 次，各结果最多 8 KiB，最后一步关闭工具调用。订阅用量展示合计已返回的各段用量，任一段缺失的字段保留未知。GPT 默认随轮次把调用参数、状态和返回内容存入 Haven，刷新或重放时恢复原工具卡。下一轮把选入上下文的 GPT 历史工具记录作为资料附在原轮次的助手消息中，计入输入预算。旧轮次只能恢复当时实际保存的内容。
 
@@ -154,7 +165,9 @@ Dashboard 只向模型提供可用工具定义。模型发起调用后，Dashboa
 
 #### 聊天 runner
 
-GPT 图片沿用 `/api/cc-attachments` 的上传、预览、清除与 Haven 轮次持久化；每次只发一张 JPEG、PNG 或 WebP（压缩前 25 MB，压缩后 2 MB）。没有新图时，在当前滚动历史范围内重带最近一张未清除的 GPT 图片。读取失败或超预算不降级为纯文字；文档和生图不开放。请求身份依旧由 request_id 与请求指纹共同校验，附件 ID 会参与指纹，重试不重复绑定历史图。
+GPT 手动发送优先于空闲状态轮询，取消未返回的查询并忽略其迟到结果。实际生成和接回仍互斥。输入框在 GPT 发送请求返回成功响应后才移除该次提交的附件。
+
+GPT 图片沿用 `/api/cc-attachments` 的上传、预览、清除与 Haven 轮次持久化；每轮最多 4 张 JPEG、PNG 或 WebP（单张压缩前 25 MB，压缩后 2 MB）。GPT 手动聊天和主动唤醒均按原消息重带当前上下文内全部未清除的 GPT 用户图片，包括旧窗口已有的图片。新图不替换旧图，清除或滚出原文范围后不再带入。后台读取历史图片失败或超限时，本次唤醒失败，不静默丢图。附件实体只绑定当轮，raw_json.gpt_attachment_ids 保留本轮选择顺序，不保存图片正文。含图模型请求总上限 64 MiB（含 base64 和协议开销），非图片部分仍限 4 MiB。读取失败或超预算不降级为纯文字；文档和生图不开放。请求身份依旧由 request_id 与请求指纹共同校验，附件 ID 会参与指纹，重试不重复绑定历史图。
 
 - 引擎及轮次 `source` 固定为 `gpt_subscription`；实现为 `app/lib/gptSubscription/{contract,context,transport,runner}.ts`，不进入 Claude SDK。浏览器安全类型由 `app/cc/types.ts` 重导出 `GptRequest/GptEventMap/GptDone/GptError/GptUsage`；旧 CC/selfhost 类型和行为保持兼容。
 - 每窗口的选择以 Haven 为事实源：`local_engine_preference="gpt_subscription"`，`gpt_subscription_overrides={model, effort?}`；旧窗口缺省 `{}`，不会覆盖 `cc_overrides/selfhost_overrides`。`POST /api/cc-session-settings` 接 `{session_id,persona_id,engine:"gpt_subscription",model}`，CAS 保存并返回 `{ok,applied:false,session}`，表示下轮使用，不启动或修改 Claude 进程。`PATCH /api/cc-turns` 也接受该引擎偏好。协作者 engine 字段可携带 GPT 值，但首版模型选择只存本窗口，不增设协作者 GPT 默认模型。
@@ -163,7 +176,7 @@ GPT 图片沿用 `/api/cc-attachments` 的上传、预览、清除与 Haven 轮�
 |---|---|
 | `POST /api/cc-session-settings`（GPT 新对话） | `background_snapshot` 与显式 `mode` 一起初始化新的 CHAT 或 WORK。拒绝混用换窗字段、聊天条目、旧聊天正文及覆盖其他窗口。Haven 的 `handoff_snapshot` 保存固定背景，关闭单独的日回顾注入。仅新建时允许模型留空并引导用户在新窗配置。 |
 | `POST /api/cc-session-settings`（GPT 换窗） | GPT 设置请求带 `handoff_snapshot` 时，仅初始化一个新聊天窗：继承 GPT 引擎和原窗模型，与选定快照一并写入 Haven 后才切窗，不调用模型、不重复注入日回顾。相同初始化重试可读回已存结果，冲突不覆盖。通过该新窗会话链接刷新时，首发前也可恢复设置和快照。 |
-| `POST /api/cc-chat-gpt` | `{session_id,request_id,persona_id,text,attachment_ids?,expected_last_round_id,model?,mode?:"chat",recall?,include_daily_review?,handoff_snapshot?}`；`request_id` 为 1–100 位字母数字、下划线或连字符。`model` 优先于已保存的窗口选择。`expected_last_round_id` 必须是数字整数。空附件数组兼容接受，非空只允许一个 32 位 Haven 图片 ID；图片可不带文字。work、tools、未知字段返回 400。预检冲突返回结构化 409，Haven 会话/历史读取失败为可重试 502。成功返回 SSE。 |
+| `POST /api/cc-chat-gpt` | `{session_id,request_id,persona_id,text,attachment_ids?,expected_last_round_id,model?,mode?:"chat",recall?,include_daily_review?,handoff_snapshot?}`；`request_id` 为 1–100 位字母数字、下划线或连字符。`model` 优先于已保存的窗口选择。`expected_last_round_id` 必须是数字整数。空附件数组兼容接受，非空允许 1–4 个互不重复的 32 位 Haven 图片 ID；图片可不带文字。work、tools、未知字段返回 400。预检冲突返回结构化 409，Haven 会话/历史读取失败为可重试 502。成功返回 SSE。 |
 | `GET /api/cc-chat-gpt?session_id=…` | `{ok,active_turn}`；该进程活跃请求包含 `request_id/user_text/engine/started_at`。没有活跃项不证明历史未保存。 |
 | `GET /api/cc-chat-gpt?session_id=…&request_id=…&after_seq=N` | 本进程有缓冲时为 SSE，按 `id` 补发 N 之后事件；亦接受 `Last-Event-ID`。否则核对 Haven：已保存为 JSON `{ok:true,status:"saved",turn}`（整轮规范正文和永久 ID）；登记未收尾为 `{status:"running",retry_after_ms:5000}`；过期登记为 `interrupted`，无已保存轮次的完成登记为 `finished_without_turn`，未登记为 `not_found`。这些都不是模型成功，不自动重新发起生成。 |
 | `DELETE /api/cc-chat-gpt` | `{session_id,request_id}`，仅停止精确匹配的本进程 GPT 轮次，返回 `{ok,cancel_requested,request_id}`；不会停止其他 GPT 窗口或 CC。不存在当前轮次返回 409；旧实例仍运行时通过 GET 等待收尾，不能假装已停止。 |
@@ -199,6 +212,10 @@ GPT 模型目录透传有效的 `contextWindow/maxOutputTokens/reasoningEfforts/
 
 新窗口选择 GPT 订阅后可选工作模式。已有对话不能中途切为工作或换走原生工作运行时；召回沿用 `recall_mode`，默认随工作模式关闭。模型与力度、mode、MCP 覆盖保存在 Haven；浏览器只做界面投影和重连游标。`app/cc/useGptWork.ts` 与 `app/lib/gptWork/` 负责独立协议、原生 item/turn/RPC 事件和服务端 MCP monitor；`useGptChat.ts` 与普通 runner 保持 chat 契约并拒绝 work。
 
-`POST/GET/DELETE /api/cc-chat-gpt-work` 分别受理唯一请求、读取持久状态/原生事件与审批、停止；POST 的 reply 分支只提交单次批准/拒绝。服务端组装人设追加、默认关闭的召回和稳定动态 MCP 定义；浏览器不能指定 profile、worker、代理或策略。原生 command/file/MCP 事件复用聊天过程及工具卡，审批复用现有卡片，工作窗口不启用主动唤醒或普通按天重建上下文。
+工作模式的 MCP 发现与执行按前台人设重新核验，不写入闲聊唤醒的工具快照。原生工作事件没有闲聊的访客隐私处理，工作目录和执行映射均排除 room。原生 declined 工具在实时卡和保存记录中均标为已拒绝。
+
+`POST/GET/DELETE /api/cc-chat-gpt-work` 分别受理唯一请求、读取持久状态/原生事件与审批、停止。服务端组装人设追加、默认关闭的召回和稳定动态 MCP 定义。浏览器不能指定 profile、worker、代理或策略。原生 command/file/MCP 事件复用聊天过程及工具卡，工作窗口不启用主动唤醒或普通按天重建上下文。
+
+原生审批卡（`codex:`）只显示「仅这次批准」和「拒绝」。提交期间防连点，确认后移除卡片。回执失败时先核对同一窗口的待审批列表，仍待处理才允许手动重试。核对也断线时恢复按钮，重试会先重新核对，不自动重发决定。Claude 和 MCP 审批沿用原规则。
 
 Gateway 与独立固定版本 Codex worker 执行工作，Dashboard 断线不重跑命令。MCP 在 Haven 先 claim，再由原有执行器复查当前开关和权限；结果未知不重新执行。只有 Haven 严格提交后显示已保存；保存重试不重新推理。WS/usage 证据专属于 `runtime=codex_app_server`，未知值保留未知，不冒充普通 GPT snapshot 审计；具体隔离/恢复/部署验收边界见 Haven `integrations/codex_worker/README.md`。

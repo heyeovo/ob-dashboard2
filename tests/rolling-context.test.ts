@@ -3,11 +3,12 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { type SessionStoreEntry } from '@anthropic-ai/claude-agent-sdk'
-const api = vi.hoisted(() => ({ getBuckets: vi.fn(), getJournals: vi.fn(), initializeSnapshot: vi.fn() }))
+const api = vi.hoisted(() => ({ listAllTurns: vi.fn(), getBuckets: vi.fn(), getJournals: vi.fn(), initializeSnapshot: vi.fn() }))
 
 vi.mock('@/app/lib/havenTurns', async importOriginal => ({
   ...await importOriginal<typeof import('@/app/lib/havenTurns')>(),
   initializeRollingPinnedSnapshot: api.initializeSnapshot,
+  listAllTurns: api.listAllTurns,
 }))
 
 vi.mock('@/app/lib/api', () => ({
@@ -571,4 +572,15 @@ describe('archive IO and migration', () => {
     expect(ccResumeHintForContext({ persistedHint: 'native', legacyHint: '', laneContextRevision: 1, contextRevision: 2, isRolling: true })).toBe('')
     expect(turnsToMessages(turns).map(message => message.id)).toEqual(['msg_user_3', 'msg_assistant_3'])
   })
+})
+
+it('reuses an in-turn snapshot without exposing review or omitted days', async () => {
+  api.getBuckets.mockResolvedValue([])
+  api.listAllTurns.mockClear()
+  const loadedTurns = days.map((day, i) => ({ ...turns[0], id: i + 1, chat_day: day.day }))
+  const result = await loadRollingWindowAppend('fixture', session, days, {
+    loadedTurns, logDiagnostics: false, persistPinnedSnapshot: false, includeRooms: false,
+  })
+  expect(result.history.map(turn => turn.id)).toEqual([3])
+  expect(api.listAllTurns).not.toHaveBeenCalled()
 })

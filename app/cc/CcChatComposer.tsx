@@ -120,7 +120,7 @@ export default function CcChatComposer({ scope }: { scope: CcChatScope }) {
             sessionId={chat.sessionId}
             value={chat.draft}
             onChange={chat.setDraft}
-            onSubmit={attachments => {
+            onSubmit={(attachments, onGptAccepted) => {
               const prefix = forwardedBlock
                 ? `<转发的消息 来源="${forwardedBlock.title}">\n${forwardedBlock.lines.join('\n---\n')}\n</转发的消息>\n\n`
                 : ''
@@ -141,6 +141,13 @@ export default function CcChatComposer({ scope }: { scope: CcChatScope }) {
                     chat.send(fullText, undefined, attachments)
                   }
                 })()
+                return
+              }
+              if (chat.effectiveEngine === 'gpt_subscription') {
+                void chat.send(fullText, undefined, attachments, () => {
+                  onGptAccepted()
+                  setForwardedBlock(current => current === forwardedBlock ? null : current)
+                })
                 return
               }
               chat.send(fullText, undefined, attachments)

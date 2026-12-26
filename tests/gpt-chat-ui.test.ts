@@ -29,6 +29,29 @@ function harness(initial?: CcMessage[]) {
   }
 }
 describe('GPT UI request and recovery contract', () => {
+  it('updates a live door in place and accepts leave-only history replay', async () => {
+    const door = { type: 'room', id: 'visit', roomId: 'room_abc', roomTitle: '测试', enteredAt: 1, leftAt: 2 }
+    for (const live of [true, false]) {
+      const h = harness()
+      const events: Array<[string, unknown]> = []
+      if (live) events.push(['room_enter', { id: door.id, enteredAt: 1, retractIds: [] }])
+      await h.consume(stream([...events, ['room_leave', door], ['done', done]]))
+      expect(h.messages[1].process).toEqual([door])
+    }
+  })
+  it('merges summary deltas into the CC timeline and restores the same timing from history', async () => {
+    const h = harness()
+    const part = { id: 'thinking-0', startedAt: 123 }
+    await h.consume(stream([['thinking', { ...part, text: '检查' }], ['thinking', { ...part, text: '条件' }],
+      ['thinking', { ...part, text: '', durationMs: 3100 }], ['delta', { text: '答案' }], ['done', done]]))
+    const message = h.messages[1]
+    expect(message.text).toBe('答案')
+    expect(message.process).toEqual([{ type: 'thinking', ...part, text: '检查条件', durationMs: 3100 },
+      { type: 'text', id: 'text-1', text: '答案' }])
+    const row = turn('completed', '答案')
+    row.raw_json = JSON.stringify({ engine: 'gpt_subscription', outcome: 'completed', process: message.process })
+    expect(turnsToMessages([row]).at(-1)?.process).toEqual(message.process)
+  })
   it('allows GPT remotely without changing remote CC/selfhost routing', () => {
     expect(effectiveEngine(true, 'gpt_subscription')).toBe('gpt_subscription')
     expect(effectiveEngine(true, 'cc')).toBe('selfhost')
@@ -103,6 +126,10 @@ describe('GPT UI request and recovery contract', () => {
     const row = turn('failed', 'partial')
     row.raw_json = JSON.stringify({ ...JSON.parse(row.raw_json!), generation_error: error })
     expect(turnsToMessages([row])[1].deliveryNote).toContain('ChatGPT 设置')
+    expect(h.messages[1].gptQuotaExceeded).toBe(true)
+    expect(turnsToMessages([row])[1].gptQuotaExceeded).toBe(true)
+    row.raw_json = JSON.stringify({ ...JSON.parse(row.raw_json!), generation_error: { message: 'A ChatGPT sharing limit has been reached.' } })
+    expect(turnsToMessages([row])[1].gptQuotaExceeded).toBe(true)
   })
   it('requires a terminal event and rejects snapshots of another request', async () => {
     const h = harness()
@@ -141,4 +168,17 @@ describe('GPT UI request and recovery contract', () => {
     await h.consume(stream([['done', { ...done, elapsed_ms: 0, idempotent_replay: true }]]))
     expect(h.messages[1].gptElapsedMs).toBeNull()
   })
+})
+
+it('shows GPT noop status and usage once on the wake row without an empty reply', () => {
+  const row = turn('completed', '')
+  row.turn_kind = 'agent_wake'
+  row.user_text = ''
+  row.raw_json = JSON.stringify({ ...JSON.parse(row.raw_json!), agent_wake: { outcome: 'noop', status: '在忙' } })
+  expect(turnsToMessages([row])).toMatchObject([{ role: 'system', engine: 'gpt_subscription',
+    wakeEvent: { status: '在忙' }, gptUsage: { total_tokens: 5 } }])
+  row.assistant_text = 'hello'
+  row.raw_json = JSON.stringify({ ...JSON.parse(row.raw_json), agent_wake: { delivery: 'quiet' } })
+  expect(turnsToMessages([row])).toMatchObject([{ role: 'system', wakeEvent: { delivery: 'quiet' } },
+    { role: 'assistant', text: 'hello', gptUsage: { total_tokens: 5 } }])
 })

@@ -290,4 +290,6 @@ GPT 新建时用独立请求字段提交所选背景。服务端校验后按新�
 
 工作窗口按 `engine=gpt_subscription + mode=work` 分流到 useGptWork 与独立工作 API；普通 useGptChat/runner 只接受 chat。Dashboard 服务器 monitor 接续现有 MCP 执行与权限，浏览器轮询只读原请求状态。Gateway 在既有 SQLite 中持久登记窗口、请求、native thread/turn 映射、事件游标和审批 CAS，原生执行历史留在独立 worker 专用卷；最终/中断聊天仍写 Haven 原 conversation_turns。
 
+工作窗口每次新发消息都重新绑定租约和恢复已有原生线程。只读接回进行中任务沿用旧请求。工作工具目录与执行共用独立过滤，不进入闲聊 Room 或唤醒目录。
+
 独立 worker supervisor 与工具使用不同 Linux UID，控制密钥不进入工具环境，native 目录/工作目录按窗口隔离。Gateway 的 WS-only 代理通过现有官方客户端与刷新锁取当前授权；工具只接收随机租约。HTTP fallback、缺失 usage、应复用前缀但零缓存都停止租约；停止会终止窗口 UID 的命令后代。重启仅核对 journal/native thread，不 turn/start；结果未知时锁住窗口，保存重试只写持久层。部署配置和必须执行的容器/真实验收见 Haven worker README，不能用 mock 结果替代。

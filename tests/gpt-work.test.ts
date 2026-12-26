@@ -38,3 +38,9 @@ describe('independent GPT work protocol', () => {
     expect(file?.id).not.toContain('file1')
   })
 })
+it.each(['commandExecution', 'fileChange'])('keeps declined %s out of successful results', type => {
+  const result = applyWorkEvents({ id: 'a', role: 'assistant', text: '', createdAt: 1 }, [
+    event(1, 'item/completed', { item: { type, id: 'denied', status: 'declined' } }),
+  ])
+  expect(result.process?.[0]).toMatchObject({ tool: { status: 'error', error: '已拒绝操作' } })
+})

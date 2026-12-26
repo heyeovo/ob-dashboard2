@@ -39,7 +39,8 @@ export async function startWork(input: WorkInput) {
   const recall = resolveRecallEnabled(undefined, saved.session.recall_mode, 'work')
     ? await recallForPrompt(input.text, { sessionId: input.session_id, excludeIds: current.bucketExclusionIds || [] }) : null
   if (recall && !recall.ok) throw new Error('记忆召回失败，尚未派发工作')
-  const tools = await openGptTools(input.session_id, saved.session.mcp_overrides, AbortSignal.timeout(30000))
+  const tools = await openGptTools(input.session_id, saved.session.mcp_overrides, AbortSignal.timeout(30000),
+    { background: false, work: true, personaId: input.persona_id })
   try {
     const catalogue = tools.namespaces.flatMap(group => group.tools.map(tool => ({ type: 'function', name: tool.name,
       description: `${group.description} · ${tool.description}`, inputSchema: tool.parameters })))
@@ -81,10 +82,11 @@ export function serviceWorkTools(session: string, request: string, pending: Arra
       try {
         await workControl({ action: 'tool-claim', session_id: session, request_id: request, rpc_id: rpc.rpc_id })
         const current = await getConversationSession(session)
-        if (!current.ok || !current.session || current.session.deleted_at) return
+        if (!current.ok || !current.session || current.session.deleted_at || !current.session.persona_id) return
         const timeout = AbortSignal.timeout(10 * 60 * 1000)
         const signal = parent ? AbortSignal.any([parent, timeout]) : timeout
-        tools = await openGptTools(session, current.session.mcp_overrides, signal)
+        tools = await openGptTools(session, current.session.mcp_overrides, signal,
+          { background: false, work: true, personaId: current.session.persona_id })
         const p = native.params || {}
         let text: string
         let failed = false
@@ -93,7 +95,7 @@ export function serviceWorkTools(session: string, request: string, pending: Arra
             description: `${group.description} · ${tool.description}`, inputSchema: tool.parameters }))))
         } else if (p.tool === 'haven_mcp_call' && p.arguments && typeof p.arguments === 'object') {
           const args = p.arguments as Record<string, unknown>
-          const outputs = await tools.execute([{ type: 'function_call', call_id: String(p.callId), name: String(args.name), arguments: JSON.stringify(args.arguments) }], tool => { if (tool.status === 'error' || tool.status === 'denied') failed = true })
+          const outputs = await tools.execute([{ type: 'function_call', call_id: String(p.callId), name: String(args.name), arguments: JSON.stringify(args.arguments) }], tool => { if (tool.status === 'error' || tool.status === 'denied') failed = true }, () => null)
           text = String(outputs[0]?.output || '工具未返回结果')
         } else { failed = true; text = '未启用此工具或参数无效，未执行。' }
         await workControl({ action: 'tool-result', session_id: session, request_id: request, rpc_id: rpc.rpc_id,

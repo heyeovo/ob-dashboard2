@@ -25,6 +25,7 @@ beforeEach(() => {
 describe('work server preparation and MCP continuity', () => {
   it('defaults recall off, preserves native instructions and uses stable tool surface', async () => {
     await startWork(input)
+    expect(f.tools.mock.calls[0][3]).toEqual({ background: false, work: true, personaId: 'p' })
     expect(f.recall).not.toHaveBeenCalled()
     const body = f.gateway.mock.calls[0][1]
     expect(body.developer_instructions).toContain('persona')
@@ -66,6 +67,8 @@ describe('work server preparation and MCP continuity', () => {
     serviceWorkTools('s', 'r', [{ rpc_id: 1, message: { id: 1, method: 'item/tool/call', params: { callId: 'native_call', tool: 'haven_mcp_call', arguments: { name: 'mcp_enabled', arguments: { marker: 417 } } } } }])
     await vi.waitFor(() => expect(f.gateway.mock.calls.some(call => call[1].action === 'tool-result')).toBe(true))
     expect(f.gateway.mock.calls[0][1].action).toBe('tool-claim')
+    expect(f.tools.mock.calls[0][3]).toEqual({ background: false, work: true, personaId: 'p' })
+    expect(f.execute.mock.calls[0][2]()).toBeNull()
     expect(f.execute).toHaveBeenCalledOnce()
     expect(f.execute.mock.calls[0][0][0]).toMatchObject({ name: 'mcp_enabled', arguments: '{"marker":417}' })
     expect(f.gateway.mock.calls.at(-1)?.[1].result).toMatchObject({ success: true, contentItems: [{ type: 'inputText', text: 'SYNTHETIC_RESULT' }] })

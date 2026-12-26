@@ -1,5 +1,6 @@
 import { windowMcpConfig } from '@/app/lib/windowMcp'
 import 'server-only'
+import { createHash } from 'node:crypto'
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
@@ -17,6 +18,7 @@ const MCP_RESULT_LIMIT = 20_000
 
 export type SelfhostMcpTool = AnthropicToolDefinition & {
   serverName: string
+  roomAllowed?: boolean
   remoteName: string
   saveResults: boolean
   builtIn?: boolean
@@ -34,7 +36,12 @@ export type SelfhostMcpCallResult = {
   persistedResult?: string
 }
 
+export function mcpConfigDigest(config: CcMcpConfig) {
+  return createHash('sha256').update(JSON.stringify(config)).digest('hex')
+}
+
 export type SelfhostMcpRuntime = {
+  configDigest?: string
   tools: SelfhostMcpTool[]
   warnings: Array<{ server: string; error: string }>
   callTool(call: SelfhostMcpCall, signal?: AbortSignal): Promise<SelfhostMcpCallResult>
@@ -112,9 +119,9 @@ export async function createSelfhostMcpRuntime(signal?: AbortSignal, overrides: 
   const builtInConfigs: CcMcpServer[] = Object.entries(builtIns).flatMap(([name, definition]) => definition.type === 'sdk' ? [{
     name, label: name, enabled: true, transport: 'stdio', permission: 'allow', saveResults: name === 'send_image',
   }] : [])
-  for (const server of [...config.servers.filter(server => !Object.hasOwn(builtIns, server.name)), ...builtInConfigs]) {
-    if (signal?.aborted) break
-    if (options ? !server.enabled : !isSelfhostMcpServer(server)) continue
+  const servers = [...config.servers.filter(server => !Object.hasOwn(builtIns, server.name)), ...builtInConfigs]
+    .filter(server => options ? server.enabled : isSelfhostMcpServer(server))
+  async function discover(server: CcMcpServer) {
     const timeout = server.timeout || DEFAULT_CONNECT_TIMEOUT_MS
     const client = new Client({ name: 'ob-dashboard2-selfhost', version: '1.0.0' })
     const definition = builtIns[server.name]
@@ -127,12 +134,11 @@ export async function createSelfhostMcpRuntime(signal?: AbortSignal, overrides: 
         await instance.connect(serverTransport)
         await client.connect(clientTransport, { timeout, signal })
       } else await client.connect(createMcpTransport(server), { timeout, signal })
-      connected.set(server.name, { server, client, closeServer })
       let cursor: string | undefined
       do {
         const result = await client.listTools(cursor ? { cursor } : undefined, { timeout, signal })
         for (const tool of result.tools) {
-          if (tool.name === 'room') continue
+          if (tool.name === 'room' && !options?.interactive) continue
           const name = publicToolName(server, tool.name)
           const permission = instance ? builtInMcpPermissionForTool(name, config.builtIns, config.builtInPermissions)
             : effectivePermission(server, name)
@@ -144,24 +150,38 @@ export async function createSelfhostMcpRuntime(signal?: AbortSignal, overrides: 
             input_schema: structuredRecord(tool.inputSchema) || { type: 'object', properties: {} },
             serverName: server.name,
             remoteName: tool.name,
+            ...(tool.name === 'room' ? { roomAllowed: permission === 'allow' } : {}),
             saveResults: server.saveResults,
             ...(instance ? { builtIn: true } : {}),
           })
         }
         cursor = result.nextCursor
       } while (cursor)
-      tools.push(...discovered)
+      return { connection: { server, client, closeServer }, discovered }
     } catch (error) {
-      warnings.push({ server: server.name, error: safeMcpError(error, server) })
       await client.close().catch(() => undefined)
       await closeServer?.().catch(() => undefined)
-      connected.delete(server.name)
+      return { warning: { server: server.name, error: safeMcpError(error, server) } }
+    }
+  }
+
+  // Only GPT foreground discovery overlaps. Keep declaration order for prompt caching.
+  const width = options?.interactive ? 4 : 1
+  for (let i = 0; i < servers.length && !signal?.aborted; i += width) {
+    const results = await Promise.all(servers.slice(i, i + width).map(discover))
+    for (const result of results) {
+      if (result.warning) warnings.push(result.warning)
+      else {
+        connected.set(result.connection.server.name, result.connection)
+        tools.push(...result.discovered)
+      }
     }
   }
 
   return {
     tools,
     warnings,
+    configDigest: mcpConfigDigest(config),
     configuredServer: name => connected.get(name)?.server,
     async callTool(call, callSignal) {
       const tool = tools.find(item => item.name === call.name)

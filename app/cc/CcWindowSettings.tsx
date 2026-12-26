@@ -289,7 +289,7 @@ export default function CcWindowSettings({
         <div className="flex items-center gap-3 border-b border-[var(--color-border-light)] px-5 py-3.5">
           <div className="min-w-0">
             <div className="text-note font-medium text-[var(--color-text-heading)]">本窗口设置</div>
-            <div className="mt-0.5 text-meta text-[var(--color-text-disabled)]">只影响这一个对话</div>
+            <div className="mt-0.5 text-meta text-[var(--color-text-disabled)]">{activeTab === 'wake' ? '唤醒安排仅本窗口生效，提示词按引擎共享' : '只影响这一个对话'}</div>
           </div>
           <button
             type="button"

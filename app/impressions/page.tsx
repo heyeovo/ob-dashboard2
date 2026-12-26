@@ -3,11 +3,25 @@
 import SubpageBackButton from '@/app/components/SubpageBackButton'
 import WeekCalendar from '@/app/components/WeekCalendar'
 import { MONTHS_ZH } from '../journal/journalData'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import BucketDetailDrawer from '../components/BucketDetailDrawer'
 import { bucketDate, bucketName, isLegacyDailyImpression } from '../lib/dailyBucketDate'
 import { getMonthChapters } from '../memory/memoryFilters'
 import type { Bucket } from '../memory/memoryTypes'
+
+function ReviewProgress({ date, rewriting }: { date: string; rewriting: boolean }) {
+  const [seconds, setSeconds] = useState(0)
+  useEffect(() => {
+    const start = Date.now()
+    const timer = window.setInterval(() => setSeconds(Math.floor((Date.now() - start) / 1000)), 1000)
+    return () => window.clearInterval(timer)
+  }, [])
+  return <div className="sticky top-2 z-20 flex items-center gap-3 rounded-[var(--radius-lg)] border border-[var(--color-border-light)] bg-[var(--color-surface-elevated)] px-4 py-3 shadow-sm">
+    <span aria-hidden="true" className="size-4 shrink-0 rounded-full border-2 border-[var(--color-primary-soft)] border-t-[var(--color-primary)] motion-safe:animate-spin" />
+    <span role="status" className="flex-1 text-sm">正在{rewriting ? '重写' : '补写'} {Number(date.slice(5, 7))} 月 {Number(date.slice(8))} 日的回顾…</span>
+    <span role="timer" className="text-xs tabular-nums text-[var(--color-text-secondary)]">{seconds} 秒</span>
+  </div>
+}
 
 type Persona = { id: string; name?: string }
 type DailyReview = {
@@ -116,6 +130,7 @@ export default function DailyReviewsPage() {
   const [draft, setDraft] = useState('')
   const [saving, setSaving] = useState(false)
   const [generatingDate, setGeneratingDate] = useState('')
+  const generating = useRef(false)
   const [selectedBucket, setSelectedBucket] = useState<BucketDetail | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
   const [bucketEditing, setBucketEditing] = useState(false)
@@ -196,6 +211,10 @@ export default function DailyReviewsPage() {
   }
 
   const generateReview = async (reviewDate: string, force = false, overrideUserEdit = false) => {
+    if (generating.current || loading || saving) return
+    generating.current = true
+    setReviewMenuOpen(false)
+    setCalendarOpen(false)
     setGeneratingDate(reviewDate)
     setError('')
     setNotice('')
@@ -217,12 +236,19 @@ export default function DailyReviewsPage() {
         throw new Error(messages[String(data.reason)] || `未生成：${String(data.reason || '未知原因')}`)
       }
       if (data.status === 'protected') throw new Error('这篇日回顾已手动微调；重新生成前需要确认覆盖。')
-      await loadData(personaId)
-      selectDate(reviewDate)
-      setNotice(data.status === 'exists' ? '这一天已经有日回顾，已为你打开。' : '日回顾已生成。')
+      const review = data.review as DailyReview | undefined
+      if (!review || review.review_date !== reviewDate || !review.content?.trim()) {
+        throw new Error('暂未收到完整日回顾，请刷新查看生成结果。')
+      }
+      setReviews(previous => [...previous.filter(item => item.review_date !== reviewDate), review])
+      const label = `${Number(reviewDate.slice(5, 7))} 月 ${Number(reviewDate.slice(8))} 日`
+      setNotice(`${label}的日回顾${data.status === 'exists' ? '已存在' : force ? '已重新生成' : '已生成'}。`)
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : '生成失败')
+      const message = reason instanceof TypeError ? '连接中断，请先刷新确认生成结果。'
+        : reason instanceof Error ? reason.message : '生成失败'
+      setError(`${Number(reviewDate.slice(5, 7))} 月 ${Number(reviewDate.slice(8))} 日 · ${message}`)
     } finally {
+      generating.current = false
       setGeneratingDate('')
     }
   }
@@ -315,9 +341,10 @@ export default function DailyReviewsPage() {
 
   return (
     <div className="min-h-screen bg-[var(--color-bg)] pb-24 text-[var(--color-text-primary)]">
-      <header className="mx-auto max-w-2xl px-4 pt-5"><div className="flex items-center justify-between"><SubpageBackButton href="/" label="返回主页" /><div className="relative"><button type="button" onClick={() => setMenuOpen(!menuOpen)} aria-label="更多操作" className="flex h-9 w-9 items-center justify-center rounded-full border border-[var(--glass-border)] bg-[var(--glass-fill)] shadow-[var(--glass-shadow)]">···</button>{menuOpen && <div className="cc-popmenu absolute right-0 top-11 z-20 min-w-40 rounded-[var(--radius-xl)] p-2 text-xs">{personas.length > 1 && <select aria-label="协作者" value={personaId} onChange={event => { setPersonaId(event.target.value); setMenuOpen(false) }} className="w-full rounded-[var(--radius-md)] p-2">{personas.map(persona => <option key={persona.id} value={persona.id}>{persona.name || persona.id}</option>)}</select>}{!loading && selectedDate < today && !selectedReview && <button type="button" disabled={Boolean(generatingDate)} onClick={() => { void generateReview(selectedDate); setMenuOpen(false) }} className="w-full p-2 text-left">补写 {Number(selectedDate.slice(5, 7))}月{Number(selectedDate.slice(8, 10))}日</button>}<button type="button" onClick={() => { setLoading(true); void loadData(personaId).finally(() => setLoading(false)); setMenuOpen(false) }} className="w-full p-2 text-left">刷新</button></div>}</div></div><p className="mt-5 text-xs uppercase tracking-[var(--label-tracking)] text-[var(--color-primary)]">DAYS · 日回顾</p><h1 className="mt-1 font-[var(--font-display)] text-3xl font-normal text-[var(--color-text-heading)]">日回顾</h1><p className="mt-2 text-sm text-[var(--color-text-tertiary)]">每天结束后，写给第二天的自己{personas.length > 1 ? ` · ${personas.find(persona => persona.id === personaId)?.name || personaId}` : ''}</p></header>
+      <header className="mx-auto max-w-2xl px-4 pt-5"><div className="flex items-center justify-between"><SubpageBackButton href="/" label="返回主页" /><div className="relative"><button type="button" onClick={() => setMenuOpen(!menuOpen)} aria-label="更多操作" className="flex h-9 w-9 items-center justify-center rounded-full border border-[var(--glass-border)] bg-[var(--glass-fill)] shadow-[var(--glass-shadow)]">···</button>{menuOpen && <div className="cc-popmenu absolute right-0 top-11 z-20 min-w-40 rounded-[var(--radius-xl)] p-2 text-xs">{personas.length > 1 && <select aria-label="协作者" disabled={Boolean(generatingDate)} value={personaId} onChange={event => { setPersonaId(event.target.value); setMenuOpen(false) }} className="w-full rounded-[var(--radius-md)] p-2">{personas.map(persona => <option key={persona.id} value={persona.id}>{persona.name || persona.id}</option>)}</select>}{!loading && selectedDate < today && !selectedReview && <button type="button" disabled={Boolean(generatingDate)} onClick={() => { void generateReview(selectedDate); setMenuOpen(false) }} className="w-full p-2 text-left">补写 {Number(selectedDate.slice(5, 7))}月{Number(selectedDate.slice(8, 10))}日</button>}<button type="button" disabled={Boolean(generatingDate)} onClick={() => { setLoading(true); void loadData(personaId).finally(() => setLoading(false)); setMenuOpen(false) }} className="w-full p-2 text-left">刷新</button></div>}</div></div><p className="mt-5 text-xs uppercase tracking-[var(--label-tracking)] text-[var(--color-primary)]">DAYS · 日回顾</p><h1 className="mt-1 font-[var(--font-display)] text-3xl font-normal text-[var(--color-text-heading)]">日回顾</h1><p className="mt-2 text-sm text-[var(--color-text-tertiary)]">每天结束后，写给第二天的自己{personas.length > 1 ? ` · ${personas.find(persona => persona.id === personaId)?.name || personaId}` : ''}</p></header>
 
       <main className="mx-auto max-w-2xl space-y-5 px-4 py-5">
+        {generatingDate && <ReviewProgress date={generatingDate} rewriting={reviewMap.has(generatingDate)} />}
         <section className="overflow-hidden rounded-[var(--radius-reading-card)] border border-[var(--color-border)] bg-[var(--color-surface)] shadow-[var(--shadow-sm)]">
           <div className="home-section-heading px-4 pt-4 sm:px-5"><p className="home-kicker">{new Intl.DateTimeFormat('en', { month: 'long' }).format(new Date(year, month, 1)).toUpperCase()} · {MONTHS_ZH[month]}{chapters[`${year}-${String(month + 1).padStart(2, '0')}`]?.name ? ` · ${chapters[`${year}-${String(month + 1).padStart(2, '0')}`].name}` : ''}</p><button type="button" onClick={() => setCalendarOpen(!calendarOpen)} className="home-section-link">{calendarOpen ? '收起月历 ⌄' : '展开月历 ›'}</button></div>
           <div className="px-4 pb-3 sm:px-5"><WeekCalendar days={weekCells.map((cell, index) => ({ date: cell.key, label: WEEKDAYS[index], hasReview: reviewDates.has(cell.key), hasMemory: eventDates.has(cell.key) }))} today={today} selectedDate={selectedDate} onSelect={selectDate} highlightSelection disableFuture /></div>
@@ -343,16 +370,16 @@ export default function DailyReviewsPage() {
         </section>
 
         <section className="space-y-5">
-          {error && <div className="rounded-xl border border-[var(--color-danger-border)] bg-[var(--color-danger-bg)] px-4 py-3 text-sm text-[var(--color-danger)]">{error}</div>}
-          {notice && <div className="rounded-xl border border-[var(--color-success-border)] bg-[var(--color-success-bg)] px-4 py-3 text-sm text-[var(--color-success)]">{notice}</div>}
+          {error && <div role="alert" className="rounded-xl border border-[var(--color-danger-border)] bg-[var(--color-danger-bg)] px-4 py-3 text-sm text-[var(--color-danger)]">{error}</div>}
+          {notice && <div role="status" className="rounded-xl border border-[var(--color-success-border)] bg-[var(--color-success-bg)] px-4 py-3 text-sm text-[var(--color-success)]">{notice}</div>}
           {loading ? <div className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] px-5 py-12 text-center text-sm text-[var(--color-text-disabled)]">正在读取…</div> : (
             <>
               <div>
-                <div className="mb-2 flex items-center justify-between px-1"><div><p className="home-kicker">DAY · 日回顾</p><h2 className="home-diary-title">{selectedLabel}</h2></div>{selectedReview && !editing && <div className="relative"><button type="button" onClick={() => setReviewMenuOpen(!reviewMenuOpen)} className="text-sm">···</button>{reviewMenuOpen && <div className="cc-popmenu absolute right-0 top-6 z-20 min-w-28 rounded-[var(--radius-lg)] p-2"><button type="button" disabled={Boolean(generatingDate)} onClick={() => { regenerate(); setReviewMenuOpen(false) }} className="block px-2 py-1 text-xs">重新生成</button><button type="button" onClick={() => { setEditing(true); setDraft(selectedReview.content); setReviewMenuOpen(false) }} className="block px-2 py-1 text-xs">编辑</button></div>}</div>}</div>
+                <div className="mb-2 flex items-center justify-between px-1"><div><p className="home-kicker">DAY · 日回顾</p><h2 className="home-diary-title">{selectedLabel}</h2></div>{generatingDate === selectedDate && selectedReview ? <span className="text-xs text-[var(--color-primary)]">正在重写…</span> : selectedReview && !editing && <div className="relative"><button type="button" onClick={() => setReviewMenuOpen(!reviewMenuOpen)} className="text-sm">···</button>{reviewMenuOpen && <div className="cc-popmenu absolute right-0 top-6 z-20 min-w-28 rounded-[var(--radius-lg)] p-2"><button type="button" disabled={Boolean(generatingDate)} onClick={() => { regenerate(); setReviewMenuOpen(false) }} className="block px-2 py-1 text-xs disabled:opacity-50">重新生成</button><button type="button" disabled={Boolean(generatingDate)} onClick={() => { setEditing(true); setDraft(selectedReview.content); setReviewMenuOpen(false) }} className="block px-2 py-1 text-xs">编辑</button></div>}</div>}</div>
                 {selectedReview ? <article className="rounded-[var(--radius-reading-card)] border border-[var(--color-border)] bg-[var(--color-surface)] p-5">
                   <p className="mb-3 text-2xs text-[var(--color-text-disabled)]">{selectedReview.edited_by_user ? '已手动微调' : '自动生成'}{selectedReview.source_turn_count ? ` · ${selectedReview.source_turn_count} 轮素材` : ''}</p>
                   {editing ? <div><textarea value={draft} onChange={event => setDraft(event.target.value)} rows={8} className="w-full resize-y rounded-[var(--radius-lg)] border border-[var(--color-border)] px-3 py-2.5 text-base leading-7 outline-none focus:border-[var(--color-primary)]" /><div className="mt-2 flex justify-end gap-2"><button type="button" disabled={saving} onClick={() => setEditing(false)} className="rounded-[var(--radius-md)] border border-[var(--color-border)] px-3 py-1.5 text-xs">取消</button><button type="button" disabled={saving || !draft.trim()} onClick={() => void saveReview()} className="rounded-[var(--radius-md)] bg-[var(--color-primary)] px-3 py-1.5 text-xs text-[var(--color-on-primary)] disabled:opacity-40">{saving ? '保存中…' : '保存微调'}</button></div></div> : <p className="whitespace-pre-wrap text-md leading-[1.9] text-[var(--color-text-secondary)]">{selectedReview.content}</p>}
-                </article> : <div className="rounded-[var(--radius-xl)] border border-dashed border-[var(--color-border)] px-4 py-8 text-center text-sm text-[var(--color-text-disabled)]">这一天还没有日回顾{selectedDate < today && <button type="button" onClick={() => void generateReview(selectedDate)} className="ml-2 text-[var(--color-primary)]">补写这一天</button>}</div>}
+                </article> : <div className="rounded-[var(--radius-xl)] border border-dashed border-[var(--color-border)] px-4 py-8 text-center text-sm text-[var(--color-text-disabled)]">{generatingDate === selectedDate ? '正在整理这一天的对话…' : <>这一天还没有日回顾{selectedDate < today && <button type="button" disabled={Boolean(generatingDate)} onClick={() => void generateReview(selectedDate)} className="ml-2 min-h-11 text-[var(--color-primary)] disabled:opacity-40">补写这一天</button>}</>}</div>}
               </div>
               <div><h3 className="home-kicker mb-2 px-1">SAVED · 那天存下的 · {selectedEvents.length}</h3><div className="overflow-hidden rounded-[var(--radius-xl)] border border-[var(--color-border)] bg-[var(--color-surface)]">{selectedEvents.length > 0 ? selectedEvents.map(bucket => <button key={bucket.id} type="button" onClick={() => void openBucket(bucket.id)} className="flex w-full items-center gap-3 border-b border-[var(--color-border-light)] p-4 text-left last:border-b-0"><span className={`h-2 w-2 shrink-0 rounded-full ${bucket.type === 'feel' || bucket.metadata?.type === 'feel' ? 'bg-[var(--color-feel)]' : 'bg-[var(--color-memory-event)]'}`} /><span className="min-w-0 flex-1"><span className="block truncate text-sm">{bucketName(bucket)}</span><span className="text-2xs text-[var(--color-text-tertiary)]">{bucket.type === 'feel' ? '感受' : '记忆事件'}</span></span><span className="text-[var(--color-text-tertiary)]">›</span></button>) : <p className="p-6 text-center text-sm text-[var(--color-text-tertiary)]">这一天没有带日期的记忆事件</p>}</div></div>
             </>

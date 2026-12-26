@@ -68,7 +68,7 @@ export type AutomationStatus = {
     last_run_at?: string
     last_error?: string
     policy?: Record<string, unknown>
-    execution_engine?: 'api' | 'pro'
+    execution_engine?: 'api' | 'pro' | 'gpt_subscription'
     execution_model?: string
   }
   latest_run: AutomationRun
@@ -204,7 +204,7 @@ export function updateWeeklyJourneySchedule(input: {
 
 export function updateAutomationExecution(
   taskType: 'daily_review' | 'weekly_journey',
-  engine: 'api' | 'pro',
+  engine: 'api' | 'pro' | 'gpt_subscription',
   model: string,
 ) {
   return requestJson<{ task_type: string; schedule: AutomationStatus['schedule'] }>(

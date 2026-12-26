@@ -1,13 +1,16 @@
 import 'server-only'
 import { createHash, randomUUID } from 'node:crypto'
 import type { CcToolEvent } from '@/app/cc/types'
+import { roomFileList, roomResultText } from '../cc/room'
 import { answerPermission, requestPermission } from '../ccChannel'
 import { builtInMcpPermissionForTool } from '../cc/builtInMcp'
-import { AGENT_WAKE_SDK_TOOL_NAME, agentWakeMcpModelSurface, executeAgentWakeTool } from '../cc/agentWakeTool'
-import { loadMcpConfig } from '../ccMcp'
-import { getConversationSession } from '../havenTurns'
-import { createSelfhostMcpRuntime, type SelfhostMcpRuntime, type SelfhostMcpTool } from '../selfhost/mcp'
+import { AGENT_WAKE_SERVER_NAME, AGENT_WAKE_SDK_TOOL_NAME, agentWakeMcpModelSurface, executeAgentWakeTool } from '../cc/agentWakeTool'
+import { loadMcpConfig, readExistingMcpConfig } from '../ccMcp'
+import { getAgentWakeSchedule, getConversationSession } from '../havenTurns'
+import { createSelfhostMcpRuntime, mcpConfigDigest, type SelfhostMcpRuntime, type SelfhostMcpTool } from '../selfhost/mcp'
 import { windowMcpConfig } from '../windowMcp'
+import { currentWakePrompt } from '../cc/agentWakePrompt'
+import { GPT_ENGINE } from './contract'
 import { canonicalJson } from './audit'
 import { GptTransportError, type GptToolItem, type GptToolNamespace } from './transport'
 
@@ -66,12 +69,34 @@ async function ask(sessionId: string, name: string, description: string, signal:
   finally { signal.removeEventListener('abort', cancel) }
 }
 
+// Keep model-visible definitions only. Never retain clients, credentials or tool results.
+// Foreground and wake routes can be separate Next.js bundles within the same process.
+type ToolSnapshot = { digest: string; expires: number; json: string }
+const root = globalThis as typeof globalThis & { __gptToolSnapshots?: Map<string, ToolSnapshot> }
+const snapshots = root.__gptToolSnapshots ||= new Map<string, ToolSnapshot>()
+
+async function wakeDefinitions(key: string, overrides?: Record<string, boolean>): Promise<GptToolNamespace[]> {
+  const snapshot = snapshots.get(key)
+  if (!snapshot) return []
+  if (snapshot.expires > Date.now()) {
+    const config = await readExistingMcpConfig().catch(() => null)
+    if (config && snapshot.expires > Date.now() && mcpConfigDigest(windowMcpConfig(config, overrides)) === snapshot.digest) {
+      return JSON.parse(snapshot.json)
+    }
+  }
+  snapshots.delete(key)
+  return []
+}
+
 export async function openGptTools(sessionId: string, overrides: Record<string, boolean> | undefined,
-  signal: AbortSignal, options?: { background: boolean; wakeStateKey?: string }) {
-  const runtime = options?.background ? null : await createSelfhostMcpRuntime(signal, overrides, { interactive: true, sessionId })
-  const available = [...(runtime?.tools || [])]
-  if (options?.wakeStateKey) {
-    const surface = agentWakeMcpModelSurface()
+  signal: AbortSignal, options: { background: boolean; work?: boolean; wakeMcp?: boolean; wakeDescription?: string; wakeStateKey?: string; personaId: string }) {
+  const key = JSON.stringify([sessionId, options.personaId])
+  const wakeOnly = options.background && !options.wakeMcp
+  const runtime = wakeOnly ? null : await createSelfhostMcpRuntime(signal, overrides, { interactive: true, sessionId })
+  // Native work events bypass the chat visitor's private Room projection.
+  const available = (runtime?.tools || []).filter(tool => !options.work || tool.remoteName !== 'room')
+  if (options.wakeStateKey) {
+    const surface = agentWakeMcpModelSurface(options.wakeDescription ?? currentWakePrompt('gpt').tool_description)
     const tool = surface.tools[0]
     available.push({ name: AGENT_WAKE_SDK_TOOL_NAME, remoteName: tool.name, serverName: surface.name,
       description: tool.description, input_schema: tool.inputSchema, builtIn: true, saveResults: true })
@@ -92,11 +117,27 @@ export async function openGptTools(sessionId: string, overrides: Record<string, 
     groups.set(namespace, group)
     tools.set(name, tool)
   }
+  // A disabled wake may reuse descriptions for prefix stability, never executors.
+  const namespaces = [...groups.values()]
+  if (wakeOnly) {
+    namespaces.unshift(...await wakeDefinitions(key, overrides))
+  } else if (!options.background && !options.work) {
+    snapshots.delete(key)
+    if (runtime?.configDigest && runtime.tools.length) {
+      const json = JSON.stringify(namespaces.filter(group => group.name !== id('server', AGENT_WAKE_SERVER_NAME)))
+      if (Buffer.byteLength(json) <= 512 * 1024) {
+        if (snapshots.size >= 32) snapshots.delete(snapshots.keys().next().value!)
+        snapshots.set(key, { digest: runtime.configDigest, expires: Date.now() + 55 * 60_000, json })
+      }
+    }
+  }
   return {
-    namespaces: [...groups.values()],
+    namespaces,
+    hasRoom: available.some(tool => tool.remoteName === 'room'),
+    roomEnabled: available.some(tool => tool.remoteName === 'room' && tool.roomAllowed),
     warnings: runtime?.warnings || [],
     close: async () => runtime?.close(),
-    async execute(items: GptToolItem[], emit: (tool: CcToolEvent) => void): Promise<GptToolItem[]> {
+    async execute(items: GptToolItem[], emit: (tool: CcToolEvent, room: boolean) => void, activeRoom: () => string | null): Promise<GptToolItem[]> {
       const pending = items.filter(item => item.type === 'function_call')
       const batch = new Set<string>()
       for (const call of pending) {
@@ -126,30 +167,44 @@ export async function openGptTools(sessionId: string, overrides: Record<string, 
               && Buffer.byteLength(JSON.stringify(parsed)) <= ARGUMENT_BYTES) input = parsed as Record<string, unknown>
           } catch { /* Report malformed arguments through the existing tool card. */ }
         }
-        const event: CcToolEvent = {
-          id: callId, name: tool?.name || '未知 MCP 工具', input, status: 'running', startedAt: Date.now(),
+        const room = tool?.remoteName === 'room'
+        const currentRoom = activeRoom()
+        if (room && currentRoom && input && !input.room_id && ['write', 'leave', 'read', 'open'].includes(String(input.action))) {
+          input.room_id = currentRoom
         }
-        emit(event)
+        // Only the public action and its target belong on an open card or approval prompt.
+        if (room && input?.action === 'open') {
+          input = { action: 'open', ...(typeof input.room_id === 'string' ? { room_id: input.room_id } : {}),
+            ...(typeof input.lock_until === 'string' ? { lock_until: input.lock_until } : {}) }
+        }
+        const event: CcToolEvent = {
+          id: callId, name: tool?.name || '未知 MCP 工具', input: validNamespace ? input : undefined, status: 'running', startedAt: Date.now(),
+        }
+        emit(event, room)
         let result: string | undefined
         let error: string | undefined
         let status: CcToolEvent['status'] = 'denied'
         if (overCallLimit) error = '本轮工具调用已达上限，未执行。'
         else if (!tool || !validNamespace) error = '此 MCP 工具未启用或不属于当前服务，未执行。'
         else if (!input) error = 'MCP 工具参数无效或过大，未执行。'
-        else if (options?.wakeStateKey && tool.name === AGENT_WAKE_SDK_TOOL_NAME) {
+        else if (options.wakeStateKey && tool.name === AGENT_WAKE_SDK_TOOL_NAME) {
           const reply = executeAgentWakeTool(options.wakeStateKey, input)
           status = reply.isError ? 'error' : 'completed'
           if (reply.isError) error = reply.content[0].text
           else result = reply.content[0].text
         } else if (runtime) {
           const key = canonicalJson({ name: tool.name, input })
-          if (attempted.has(key)) error = '本轮已经处理过同一个操作，未重复执行。'
+          if (attempted.has(key) && !(room && ['list', 'read', 'leave'].includes(String(input.action)))) error = '本轮已经处理过同一个操作，未重复执行。'
           else {
             attempted.add(key)
             const permission = await livePermission(runtime, sessionId, tool, signal)
             signal.throwIfAborted()
             let allowed = permission === 'allow'
-            if (permission === 'ask') {
+            if (options.background && allowed) {
+              const latest = await getAgentWakeSchedule(sessionId, GPT_ENGINE, { signal })
+              allowed = latest.ok && latest.schedule?.wake_mcp_enabled === true && latest.schedule.wake_enabled !== false
+            }
+            if (permission === 'ask' && !options.background && activeRoom() === null) {
               const decision = await ask(sessionId, tool.name, JSON.stringify(input, null, 2), signal)
               if (decision.behavior === 'deny') error = decision.message
               else allowed = await livePermission(runtime, sessionId, tool, signal) !== 'deny'
@@ -158,7 +213,7 @@ export async function openGptTools(sessionId: string, overrides: Record<string, 
             if (allowed) {
               const reply = await runtime.callTool({ name: tool.name, input }, signal)
               if (signal.aborted) {
-                emit({ ...event, status: 'error', error: '本轮已停止，工具执行状态可能需要核对。' })
+                emit({ ...event, status: 'error', error: '本轮已停止，工具执行状态可能需要核对。' }, room)
                 signal.throwIfAborted()
               }
               status = reply.isError ? 'error' : 'completed'
@@ -167,9 +222,15 @@ export async function openGptTools(sessionId: string, overrides: Record<string, 
             } else error ||= '此 MCP 工具当前未获授权，未执行。'
           }
         }
+        if (room && result) {
+          result = roomResultText(result)
+          if (input?.action === 'open' && result.startsWith('房间已打开')) {
+            result += await roomFileList(/^房间已打开 \[(room_[a-zA-Z0-9]+)\]/.exec(result)?.[1] || '')
+          }
+        }
         const output = resultText(error || result || '工具完成。')
         emit({ ...event, status, durationMs: Date.now() - event.startedAt!,
-          ...(error ? { error: output } : { result: output }) })
+          ...(error ? { error: output } : { result: room && input?.action === 'open' ? result : output }) }, room)
         outputs.push({ type: 'function_call_output', call_id: callId, output })
       }
       return outputs

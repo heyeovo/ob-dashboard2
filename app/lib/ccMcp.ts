@@ -367,6 +367,14 @@ async function legacyOrDefaultConfig(): Promise<CcMcpConfig> {
   }
 }
 
+// Background checks must never seed defaults or fall back to a stale local configuration.
+export async function readExistingMcpConfig(): Promise<CcMcpConfig | null> {
+  const result = await havenMcpFetch('GET')
+  const remote = result.payload.config
+  if (!result.ok || !remote || typeof remote !== 'object' || !Array.isArray((remote as Record<string, unknown>).servers)) return null
+  return validateMcpConfig(remote)
+}
+
 export async function loadMcpConfig(): Promise<CcMcpConfig> {
   if (state.loading) return cloneConfig(await state.loading)
 

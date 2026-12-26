@@ -137,6 +137,8 @@ const INITIAL_HISTORY_LIMIT = 50
 const SESSION_PAGE_SIZE = 60
 const SESSION_HISTORY_CACHE_TTL_MS = 60_000
 const MAX_CACHED_SESSIONS = 5
+const APPROVAL_RETRY = '审批仍待处理，请重试。'
+const APPROVAL_UNCONFIRMED = '暂时无法确认审批状态，请恢复连接后重试。'
 // 放在模块里而不是组件 ref：切到别的 Tab 聊天页会卸载，回来时还能先秒显示上次的消息再后台补新。
 const sessionHistoryCache = new Map<string, SessionHistorySnapshot>()
 
@@ -182,6 +184,7 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
   const [messages, setMessages] = useState<CcMessage[]>([])
   const [handoffTranscript, setHandoffTranscript] = useState('')
   const [isRolling, setIsRolling] = useState(false)
+  const [wakeFailure, setWakeFailure] = useState<{ session: string; kind: 'quota' | 'failed' } | null>(null)
   const [historyLoading, setHistoryLoading] = useState(false)
   const [earlierHistoryLoading, setEarlierHistoryLoading] = useState(false)
   const [historyBeforeId, setHistoryBeforeId] = useState<number | null>(null)
@@ -561,7 +564,12 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
         { cache: 'no-store' },
       )
       const payload = await response.json()
-      if (currentSessionRef.current !== sessionId || !response.ok || !payload.ok || !Array.isArray(payload.turns) || payload.turns.length === 0) return
+      if (!response.ok || !payload.ok || !Array.isArray(payload.turns) || currentSessionRef.current !== sessionId) return
+      const kind = payload.session?.gpt_wake_failure
+      setWakeFailure(previous => kind === 'quota' || kind === 'failed'
+        ? previous?.session === sessionId && previous.kind === kind ? previous : { session: sessionId, kind }
+        : null)
+      if (payload.turns.length === 0) return
       const turns = payload.turns as HavenTurnRow[]
       const incoming = turnsToMessages(turns).map(message => (
         message.role === 'assistant' && (message.displaySegments?.length || 0) > 1
@@ -632,17 +640,29 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
    *（手机切走、页面刷新、发送请求本身被 abort）。5 秒一次，够用又不吵。
    * 有东西挂着时才轮 —— 没挂着的时候页面是安静的。
    */
+  const approvalRevision = useRef(0)
+  const answeringNative = useRef(new Set<string>())
+  const unconfirmedNative = useRef(new Set<string>())
   const refreshPending = useCallback(async () => {
-    if (!sessionId) return
+    if (!sessionId || currentSessionRef.current !== sessionId) return
+    const revision = approvalRevision.current
+    const nativeWork = effectiveEngine === 'gpt_subscription' && mode === 'work'
     try {
-      const res = await fetch(`${effectiveEngine === 'gpt_subscription' && mode === 'work' ? '/api/cc-chat-gpt-work' : '/api/cc-permission'}?session_id=${encodeURIComponent(sessionId)}`, {
+      const res = await fetch(`${nativeWork ? '/api/cc-chat-gpt-work' : '/api/cc-permission'}?session_id=${encodeURIComponent(sessionId)}`, {
         cache: 'no-store',
+        ...(nativeWork ? { signal: AbortSignal.timeout(10000) } : {}),
       })
       const data = await res.json()
-      if (!data.ok || currentSessionRef.current !== sessionId) return
-      setPending((data.pending || []) as CcPermRequest[])
+      if (!res.ok || !data.ok || currentSessionRef.current !== sessionId || revision !== approvalRevision.current) return
+      if (nativeWork && !Array.isArray(data.pending)) return
+      const requests = (data.pending || []) as CcPermRequest[]
+      if (nativeWork && !requests.some(item => item.id.startsWith('codex:'))) {
+        setError(previous => previous === APPROVAL_RETRY || previous === APPROVAL_UNCONFIRMED ? '' : previous)
+      }
+      setPending(requests)
       setDecided((data.decided || []) as CcPermDecided[])
       setAutoAllowEdits(data.auto_allow_edits === true)
+      return requests
     } catch {
       /* 拉不到就等下一次 */
     }
@@ -670,16 +690,49 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
       },
     ) => {
       if (id.startsWith('codex:')) {
+        if (currentSessionRef.current !== sessionId || effectiveEngine !== 'gpt_subscription' || mode !== 'work') return false
+        const key = JSON.stringify([sessionId, id])
+        if (answeringNative.current.has(key)) return false
+        answeringNative.current.add(key)
         const [, requestId, encoded] = id.split(':')
+        const clearNotice = () => setError(previous =>
+          previous === APPROVAL_RETRY || previous === APPROVAL_UNCONFIRMED ? '' : previous)
         try {
+          if (unconfirmedNative.current.has(key)) {
+            const requests = await refreshPending()
+            if (currentSessionRef.current !== sessionId) return
+            if (!requests) { setError(APPROVAL_UNCONFIRMED); return false }
+            unconfirmedNative.current.delete(key)
+            if (!requests.some(item => item.id === id)) { clearNotice(); return true }
+          }
           const response = await fetch('/api/cc-chat-gpt-work', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            signal: AbortSignal.timeout(15000),
             body: JSON.stringify({ action: 'reply', session_id: sessionId, request_id: requestId, rpc_id: JSON.parse(decodeURIComponent(encoded)), decision: allow ? 'accept' : 'decline' }) })
           const data = await response.json()
           if (currentSessionRef.current !== sessionId) return
-          if (!response.ok || !data.ok) setError(String(data.error || '审批已过期，请核对当前工作'))
-        } catch { if (currentSessionRef.current === sessionId) setError('审批未送达，请重试') }
-        if (currentSessionRef.current === sessionId) void refreshPending()
-        return
+          if (!response.ok || !data.ok || data.state === 'missing') throw new Error('approval_not_confirmed')
+          // Discard stale reads that still contain the just-answered RPC.
+          approvalRevision.current++
+          setPending(previous => previous.filter(item => item.id !== id))
+          clearNotice()
+          void refreshPending()
+          return true
+        } catch {
+          if (currentSessionRef.current !== sessionId) return
+          // The POST may have succeeded even if its response was lost. Never replay it automatically.
+          approvalRevision.current++
+          const requests = await refreshPending()
+          if (currentSessionRef.current !== sessionId) return
+          if (requests && !requests.some(item => item.id === id)) {
+            clearNotice()
+            return true
+          }
+          if (!requests) unconfirmedNative.current.add(key)
+          setError(requests ? APPROVAL_RETRY : APPROVAL_UNCONFIRMED)
+          return false
+        } finally {
+          answeringNative.current.delete(key)
+        }
       }
       // 先本地摘掉，按钮点下去立刻有反应（服务端 409 时下一次轮询会把它拉回来）
       setPending(prev => prev.filter(p => p.id !== id))
@@ -710,7 +763,7 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
         void refreshPending()
       }
     },
-    [sessionId, refreshPending],
+    [sessionId, refreshPending, effectiveEngine, mode],
   )
 
   /** 关掉「本会话 Edit / Write 都放行」。 */
@@ -976,6 +1029,8 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
           const restoredPick = restoredEffectiveEngine === 'selfhost' ? restoredSelfhostPick : restoredCcPick
           const restoredAt = Date.now()
 
+          const kind = data.session?.gpt_wake_failure
+          setWakeFailure(kind === 'quota' || kind === 'failed' ? { session: nextId, kind } : null)
           setMessages(restoredMessages)
           setHandoffTranscript(restoredHandoffTranscript)
           setHistoryBeforeId(restoredHistoryBeforeId)
@@ -1595,7 +1650,7 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
     setMessages, setSending, setError, setDraft,
     requestContext: () => ({ include_daily_review: dailyReviewEnabledRef.current,
       ...(handoffRef.current?.sessionId === sessionId ? { handoff_snapshot: handoffRef.current.snapshot } : {}) }),
-    accepted: () => { if (handoffRef.current?.sessionId === sessionId) handoffRef.current = null }, saved: () => { void refreshSessions() },
+    accepted: () => { if (handoffRef.current?.sessionId === sessionId) handoffRef.current = null; setWakeFailure(null) }, saved: () => { void refreshSessions() },
     attention: () => { void gptAccount.reload() },
     refreshPermissions: () => { void refreshPending() },
   }
@@ -2050,14 +2105,14 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
   }, [pick.kind, refreshPending, refreshProUsage, refreshSessions])
 
   const send = useCallback(
-    async (rawText: string, retry?: RetryTurn, selectedAttachments: CcAttachment[] = []) => {
+    async (rawText: string, retry?: RetryTurn, selectedAttachments: CcAttachment[] = [], onGptAccepted?: () => void) => {
       if (engineSaving || gptModelSaving || historyLoading) return
       if (effectiveEngine === 'gpt_subscription' && !retry) {
         if (!gptReady) {
           setError(`${gptConnectionLabel(gptAccount.connection, gptAccount.loading)}。请打开本窗设置，检查授权并保存当前账号可用的模型。`)
           return
         }
-        await gpt.send(rawText, selectedAttachments)
+        await gpt.send(rawText, selectedAttachments, undefined, onGptAccepted)
         return
       }
       const text = rawText.trim()
@@ -2427,6 +2482,7 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
     sessionActionNote,
     sessionTitle,
     activeSessionSource,
+    gptWakeFailure: effectiveEngine === 'gpt_subscription' && wakeFailure?.session === sessionId ? wakeFailure.kind : null,
     messages,
     handoffTranscript,
     historyLoading,

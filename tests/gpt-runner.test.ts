@@ -10,14 +10,18 @@ const f = vi.hoisted(() => ({ session: vi.fn(), history: vi.fn(), persona: vi.fn
   patch: vi.fn(), persist: vi.fn(), begin: vi.fn(), schedule: vi.fn(), recall: vi.fn(), rolling: vi.fn(), stream: vi.fn(), control: vi.fn(),
   attachments: vi.fn(), mcpConfig: vi.fn(), mcpRuntime: vi.fn(), capabilities: vi.fn() }))
 vi.mock('@/app/lib/gptSubscription/modelCapabilities', () => ({ getGptModelCapabilities: f.capabilities }))
-vi.mock('@/app/lib/ccMcp', () => ({ loadMcpConfig: f.mcpConfig }))
-vi.mock('@/app/lib/selfhost/mcp', () => ({ createSelfhostMcpRuntime: f.mcpRuntime }))
+vi.mock('@/app/lib/ccMcp', () => ({ loadMcpConfig: f.mcpConfig, readExistingMcpConfig: f.mcpConfig }))
+vi.mock('@/app/lib/selfhost/mcp', async importOriginal => ({
+  mcpConfigDigest: (await importOriginal<typeof import('@/app/lib/selfhost/mcp')>()).mcpConfigDigest,
+  createSelfhostMcpRuntime: f.mcpRuntime,
+}))
 vi.mock('@/app/lib/havenAttachments', () => ({ resolveAttachments: f.attachments }))
 vi.mock('@/app/lib/havenTurns', () => ({ getConversationSession: f.session, listAllTurns: f.history,
   getTurnByRequestId: f.lookup, patchConversationSessionState: f.patch, recordTurnStrict: f.persist, beginAgentWakeRun: f.begin, getAgentWakeSchedule: f.schedule }))
 vi.mock('@/app/lib/havenPersonas', () => ({ getPersona: f.persona, buildPersonaAppend: () => '人设' }))
 vi.mock('@/app/lib/havenRecall', () => ({ recallForPrompt: f.recall }))
 vi.mock('@/app/lib/cc/windowPrompt', () => ({ loadRollingWindowAppend: f.rolling,
+  withRollingRoomDoors: async () => '门牌-secret',
   composeWindowPersonaAppend: (_p: unknown, _s: unknown, _id: unknown, append: string) => `人设\n${append}` }))
 vi.mock('@/app/lib/gptSubscription/transport', async importOriginal => {
   const actual = await importOriginal<typeof import('@/app/lib/gptSubscription/transport')>()
@@ -29,10 +33,12 @@ vi.mock('@/app/lib/cc/agentWakePrompt', async importOriginal => ({
   refreshAgentWakePromptConfig: vi.fn(),
 }))
 
+import { parseRoomReveal } from '@/app/lib/roomTypes'
 import { startGptTurn, getGptTurn, stopGptTurn, requestFingerprint, runGptBackgroundWake, stopGptBackgroundWake } from '@/app/lib/gptSubscription/runner'
 import { GET, POST, DELETE } from '@/app/api/cc-chat-gpt/route'
 import { configureServerDrain, resetServerDrainForTests, startDrain } from '@/app/lib/serverDrain'
 import { GptTransportError, type GptModelInput } from '@/app/lib/gptSubscription/transport'
+import { mcpConfigDigest } from '@/app/lib/selfhost/mcp'
 import { answerPermission, workbenchState } from '@/app/lib/ccChannel'
 import type { GptRequest } from '@/app/lib/gptSubscription/contract'
 
@@ -69,10 +75,28 @@ beforeEach(() => {
 afterEach(() => { resetServerDrainForTests(); vi.useRealTimers(); vi.unstubAllEnvs(); vi.unstubAllGlobals() })
 
 describe('GPT runner', () => {
+  it('emits numeric server timings once at first text, without identifiers or content', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+    try {
+      session.rolling_context = { strategy: 'daily_rolling' }
+      f.stream.mockImplementationOnce(async (_input, _signal, delta) => {
+        delta('first'); delta('second')
+        return { usage: null }
+      })
+      const response = await startGptTurn(request(), new AbortController().signal)
+      expect(await response.text()).toContain('event: done')
+      expect(f.rolling.mock.calls[0][3].loadedTurns).toEqual([])
+      const timings = info.mock.calls.filter(([tag]) => tag === '[gpt-first-text]')
+      expect(timings).toHaveLength(1)
+      expect(timings[0][1]).toMatchObject({ stepsBeforeText: 0, totalMs: expect.any(Number) })
+      expect(Object.values(timings[0][1]).every(Number.isFinite)).toBe(true)
+    } finally { info.mockRestore() }
+  })
+
   it('forwards reasoning effort and records final-call occupancy rather than cumulative cost', async () => {
     f.capabilities.mockResolvedValue({ slug: 'gpt-test', contextWindow: 400_000, reasoningEfforts: ['high'] })
     f.stream.mockImplementationOnce(async (input, _signal, delta) => {
-      expect(input.reasoning).toEqual({ effort: 'high' })
+      expect(input.reasoning).toEqual({ effort: 'high', summary: 'auto' })
       delta('fixture')
       return { usage: { input_tokens: 1000, output_tokens: 50, total_tokens: 1050, cached_tokens: 900, reasoning_tokens: 10 } }
     })
@@ -81,6 +105,25 @@ describe('GPT runner', () => {
     expect(f.persist.mock.calls[0][0].raw.context).toMatchObject({
       model_context_limit: 400_000, input_tokens_actual: 1000, output_tokens_actual: 50, omitted_history_rounds: 0,
     })
+  })
+
+  it('streams summaries with a server duration, separately from the saved answer', async () => {
+    f.capabilities.mockResolvedValue({ reasoningEfforts: ['medium'] })
+    f.stream.mockImplementationOnce(async (input, _signal, delta, thinking) => {
+      expect(input.reasoning).toEqual({ summary: 'auto' })
+      thinking('检查')
+      thinking('条件')
+      delta('答案')
+      return { usage: null }
+    })
+    const events = await (await startGptTurn(request(), new AbortController().signal)).text()
+    expect(events.match(/event: thinking/g)).toHaveLength(3)
+    expect(events.indexOf('durationMs')).toBeLessThan(events.indexOf('event: delta'))
+    const saved = f.persist.mock.calls[0][0]
+    expect(saved.assistantText).toBe('答案')
+    expect(JSON.parse(saved.raw).process).toMatchObject([
+      { type: 'thinking', text: '检查条件', durationMs: expect.any(Number) }, { type: 'text', text: '答案' },
+    ])
   })
 
   it('sends one inline image, binds only the current attachment, and reloads it from history', async () => {
@@ -107,6 +150,61 @@ describe('GPT runner', () => {
     expect(f.persist.mock.calls[1][0].attachmentIds).toEqual([])
   })
 
+  it('preserves the complete four-image prefix when a new photo is sent and binds only the new photo', async () => {
+    const ids = ['d', 'a', 'c', 'b'].map(c => c.repeat(32))
+    const makeImage = (id: string) => ({ id, kind: 'image', mime_type: 'image/png', base64: Buffer.from(id).toString('base64') })
+    f.attachments.mockImplementation(async (values: string[]) => values.map(makeImage))
+    const body = { ...request(), model: 'gpt-6.3-astra', text: '', attachment_ids: ids }
+    const send = async (b: typeof body) => (await startGptTurn(b, new AbortController().signal)).text()
+    expect(await send(body)).toContain('event: done')
+    const saved = f.persist.mock.calls[0][0]
+    expect(saved.raw.gpt_attachment_ids).toEqual(ids)
+    expect(JSON.stringify(saved.raw)).not.toContain('base64')
+    const first = f.stream.mock.calls[0][0].input
+    expect(first.at(-1).content.slice(1).map((p: { image_url: string }) => p.image_url))
+      .toEqual(ids.map(id => 'data:image/png;base64,' + makeImage(id).base64))
+    f.history.mockResolvedValue({ ok: true, turns: [{
+      round_id: 1, source: 'gpt_subscription', user_text: '', assistant_text: '回答',
+      raw_json: JSON.stringify(saved.raw), attachments: ids.map(makeImage),
+    }] })
+    const next = { ...body, request_id: body.request_id + '-2', expected_last_round_id: 1, attachment_ids: ['e'.repeat(32)] }
+    expect(await send(next)).toContain('event: done')
+    const second = f.stream.mock.calls[1][0].input
+    expect(second.slice(0, first.length)).toEqual(first)
+    expect(second.at(-1).content).toHaveLength(2)
+    expect(f.persist.mock.calls[1][0].attachmentIds).toEqual(next.attachment_ids)
+  })
+
+  it('only reloads uncleared GPT images in the active rolling history', async () => {
+    const image = (id: string) => ({ id: id.repeat(32), kind: 'image', mime_type: 'image/png', base64: 'AAAA' })
+    const turns = ['a', 'b', 'c', 'd'].map((id, i) => ({
+      round_id: i + 1, source: i === 1 ? 'cc' : 'gpt_subscription', user_text: 'text', assistant_text: '',
+      attachments: [{ ...image(id), cleared: i === 2 }],
+    }))
+    session.rolling_context = { strategy: 'daily_rolling' }
+    f.history.mockResolvedValue({ ok: true, turns })
+    f.rolling.mockResolvedValue({ content: '', history: turns.slice(1), pinnedBucketIds: [] })
+    f.attachments.mockResolvedValue([image('d')])
+    const response = await startGptTurn({ ...request(), expected_last_round_id: 4 }, new AbortController().signal)
+    expect(await response.text()).toContain('event: done')
+    expect(f.attachments).toHaveBeenCalledTimes(1)
+    expect(f.attachments.mock.calls[0][0]).toEqual([image('d').id])
+  })
+
+  it('rejects combined oversized history before admission without dropping old pictures', async () => {
+    const ids = Array.from({ length: 24 }, (_, i) => i.toString(16).padStart(32, '0'))
+    const base64 = Buffer.alloc(2 * 1024 * 1024).toString('base64')
+    const image = (id: string) => ({ id, kind: 'image', mime_type: 'image/png', base64 })
+    f.attachments.mockImplementation(async (values: string[]) => values.map(image))
+    f.history.mockResolvedValue({ ok: true, turns: Array.from({ length: 5 }, (_, i) => ({
+      round_id: i + 1, source: 'gpt_subscription', user_text: '', assistant_text: 'ok', attachments: ids.slice(i * 4, i * 4 + 4).map(image),
+    })) })
+    const response = await startGptTurn({ ...request(), expected_last_round_id: 5, attachment_ids: ids.slice(20) }, new AbortController().signal)
+    expect((await response.json()).error.code).toBe('attachment_context_limit')
+    expect(f.control).not.toHaveBeenCalled()
+    expect(f.stream).not.toHaveBeenCalled()
+  })
+
   it('does not admit a request or silently send text when the selected image cannot be read', async () => {
     f.attachments.mockRejectedValue(new Error('not found'))
     const response = await startGptTurn({ ...request(), attachment_ids: ['a'.repeat(32)] }, new AbortController().signal)
@@ -114,6 +212,93 @@ describe('GPT runner', () => {
     expect(f.control.mock.calls.some(([value]) => value.action === 'claim')).toBe(false)
     expect(f.stream).not.toHaveBeenCalled()
     expect(f.persist).not.toHaveBeenCalled()
+  })
+
+  function mockRoom(permission = 'allow') {
+    vi.stubEnv('HAVEN_GATEWAY_URL', 'http://localhost:18001')
+    vi.stubEnv('OMBRE_GATEWAY_TOKEN', 'token')
+    const fetch = vi.fn().mockResolvedValue(new Response('{}'))
+    vi.stubGlobal('fetch', fetch)
+    const server = { name: 'fixture', enabled: true, transport: 'http', url: 'https://example.test', permission }
+    const execute = vi.fn().mockImplementation(async ({ input }) => ({
+      text: JSON.stringify({ result: input.action === 'open' ? '房间已打开 [room_abc] 测试\n\n公开'
+        : input.action === 'leave' ? '出门 [room_abc] 测试' : '进门 [room_abc] 测试\n便条：secret' }),
+    }))
+    f.mcpConfig.mockResolvedValue({ version: 1, servers: [server] })
+    f.mcpRuntime.mockResolvedValue({
+      tools: [{ name: 'mcp__fixture__room', remoteName: 'room', serverName: server.name, roomAllowed: permission === 'allow',
+        input_schema: { type: 'object' } }],
+      configuredServer: () => server, callTool: execute, close: vi.fn().mockResolvedValue(undefined), warnings: [],
+    })
+    const step = (action: string) => f.stream.mockImplementationOnce(async (input, _signal, delta, thinking) => {
+      thinking('secret-thinking')
+      if (action === 'leave') delta('secret-body')
+      return { usage: null, continuation: [{ type: 'function_call', name: input.tools[0].tools[0].name,
+        call_id: 'call_' + action, arguments: JSON.stringify({ action, room_id: 'room_abc', note: 'secret-note' }) }] }
+    })
+    return { fetch, execute, step }
+  }
+
+  it('seals GPT visits before saving, only reveals open and never replays private events', async () => {
+    const { fetch, step, execute } = mockRoom()
+    step('enter')
+    step('write')
+    step('leave')
+    f.stream.mockImplementationOnce(async input => ({ usage: null, continuation: [{ type: 'function_call',
+      name: input.tools[0].tools[0].name, call_id: 'open', arguments: '{"action":"open","room_id":"room_abc","note":"secret"}' }] }))
+    const body = request()
+    const events = await (await POST(http(body))).text()
+    expect(events).toContain('event: room_enter')
+    expect(events).toContain('event: room_leave')
+    expect(events).not.toContain('secret')
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(fetch.mock.calls[0][1].body).toContain('secret-body')
+    expect(fetch.mock.calls[0][1].body).toContain('secret-thinking')
+    expect(fetch.mock.invocationCallOrder[0]).toBeLessThan(f.persist.mock.invocationCallOrder[0])
+    const draft = f.persist.mock.calls[0][0]
+    expect(JSON.stringify(draft)).not.toContain('secret')
+    expect(draft.assistantText).toBe('回答')
+    const raw = JSON.parse(draft.raw)
+    expect(raw.process[0]).toMatchObject({ type: 'room', roomId: 'room_abc', sealed: true })
+    expect(raw.tools).toHaveLength(1)
+    expect(parseRoomReveal(raw.tools[0])).toMatchObject({ id: 'room_abc', body: '公开' })
+    expect(await (await POST(http(body))).text()).not.toContain('secret')
+    expect(execute).toHaveBeenCalledTimes(4)
+  })
+
+  it('closes on failure without exposing upstream errors or failed seal data', async () => {
+    const { fetch, step } = mockRoom()
+    fetch.mockResolvedValue(new Response('{}', { status: 500 }))
+    step('enter')
+    f.stream.mockImplementationOnce(async (_input, _signal, delta) => {
+      delta('secret')
+      throw new GptTransportError('upstream', 'secret')
+    })
+    const events = await (await POST(http(request()))).text()
+    expect(events).not.toContain('secret')
+    expect(events).toContain('event: room_leave')
+    expect(JSON.parse(f.persist.mock.calls[0][0].raw).process[0]).toMatchObject({ type: 'room', sealed: false })
+  })
+
+  it('never sends private arguments through a permission card', async () => {
+    const { execute, step } = mockRoom('ask')
+    step('enter')
+    const events = await (await POST(http(request()))).text()
+    expect(events).not.toContain('event: permission')
+    expect(events).not.toContain('secret-note')
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('keeps only the door on GPT wake', async () => {
+    const input = backgroundRequest()
+    const { step, fetch } = mockRoom()
+    f.schedule.mockResolvedValue({ ok: true, schedule: { wake_mcp_enabled: true } })
+    step('enter')
+    step('leave')
+    await runGptBackgroundWake(input, '<agent_wake/>')
+    expect(JSON.parse(fetch.mock.calls[0][1].body).turn_kind).toBe('agent_wake')
+    expect(JSON.stringify(f.persist.mock.calls)).not.toContain('secret')
+    expect(JSON.parse(f.persist.mock.calls[0][0].raw).process[0].type).toBe('room')
   })
 
   function mockTools(permission: 'allow' | 'ask' = 'allow', saveResults = true) {
@@ -139,6 +324,24 @@ describe('GPT runner', () => {
     })
     return { servers, execute }
   }
+
+  it.each(['allow', 'ask', 'revoked'] as const)('gates keepalive MCP at execution time: %s', async policy => {
+    const input = { ...backgroundRequest(), cause: 'cache_keepalive' as const }
+    const { execute } = mockTools(policy === 'ask' ? 'ask' : 'allow')
+    f.schedule.mockResolvedValueOnce({ ok: true, schedule: { wake_mcp_enabled: true } })
+      .mockResolvedValue({ ok: true, schedule: { wake_mcp_enabled: policy !== 'revoked' } })
+    f.stream.mockImplementationOnce(async (body, _signal, delta) => {
+      expect(body.input.at(-1).output).toContain(policy === 'allow' ? 'fixture-37' : '未执行')
+      delta('[agent_wake_noop] ' + '短'.repeat(35))
+      return { usage: null }
+    })
+    expect(await runGptBackgroundWake(input, '<agent_wake/>')).toMatchObject({ status: 'completed' })
+    expect(execute).toHaveBeenCalledTimes(policy === 'allow' ? 1 : 0)
+    expect(f.stream.mock.calls[0][0].input.at(-1).content).toContain('30 字')
+    expect(f.persist.mock.calls[0][0].agentWakeUpdate).toMatchObject({
+      cache_refresh_at: expect.any(String), wake_cause: 'cache_keepalive', agent_wake: { status: '短'.repeat(30) },
+    })
+  })
 
   it('sends an approved result to the same model turn and never repeats the write on replay', async () => {
     const { execute } = mockTools('ask')
@@ -477,10 +680,10 @@ describe('GPT runner', () => {
     expect(f.persist).toHaveBeenCalledTimes(2)
     expect(f.persist.mock.calls[1][0].raw.gpt_runtime_context).toBe(originalRuntime)
   })
-  it('rolling context uses revision-selected history, exclusions, and omits rooms', async () => {
+  it('rolling context uses revision-selected history, exclusions, and defers doors until room permission is known', async () => {
     session.rolling_context = { strategy: 'daily_rolling' }
     await (await POST(http(request()))).text()
-    expect(f.rolling.mock.calls[0][3]).toEqual({ includeRooms: false })
+    expect(f.rolling.mock.calls[0][3]).toEqual({ includeRooms: false, loadedTurns: [] })
     expect(f.recall.mock.calls[0][1].excludeIds).toEqual(['excluded', 'pinned'])
     expect(f.stream.mock.calls[0][0].instructions).toContain('钉选与回顾')
   })
@@ -541,6 +744,57 @@ function backgroundRequest() {
 }
 
 describe('GPT background wake', () => {
+  it.each([true, false])('keeps the foreground prefix without opening ordinary tools (wake tool enabled=%s)', async enabled => {
+    const input = backgroundRequest()
+    const image = { id: 'a'.repeat(32), kind: 'image', mime_type: 'image/jpeg', base64: 'AAAA' }
+    const callTool = vi.fn()
+    session.gpt_subscription_overrides = { model: 'gpt-6.3-astra', effort: 'medium' }
+    f.capabilities.mockResolvedValue({ reasoningEfforts: ['medium'] })
+    f.schedule.mockResolvedValue({ ok: true, schedule: { agent_wake_enabled: enabled } })
+    f.mcpConfig.mockResolvedValue({ version: 1, servers: [] })
+    f.mcpRuntime.mockResolvedValue({
+      configDigest: mcpConfigDigest({ version: 1, servers: [], builtIns: {} }), warnings: [], close: vi.fn(), callTool,
+      tools: [{ name: 'mcp__fixture__write', remoteName: 'write', serverName: 'fixture',
+        description: 'synthetic', input_schema: { type: 'object' } }],
+    })
+    f.attachments.mockResolvedValue([image])
+    const chat = { ...request(), session_id: input.sessionId, model: 'gpt-6.3-astra', attachment_ids: [image.id] }
+    expect(await (await startGptTurn(chat, new AbortController().signal)).text()).toContain('event: done')
+    const first = f.stream.mock.calls[0][0]
+    const saved = f.persist.mock.calls[0][0]
+    f.history.mockResolvedValue({ ok: true, turns: [{ round_id: 1, source: 'gpt_subscription',
+      user_text: chat.text, assistant_text: '回答', attachments: [image], raw_json: JSON.stringify(saved.raw) }] })
+    f.stream.mockImplementationOnce(async () => ({ usage: null, continuation: [{
+      type: 'function_call', call_id: 'forbidden', namespace: first.tools[0].name,
+      name: first.tools[0].tools[0].name, arguments: '{}',
+    }] }))
+    await expect(runGptBackgroundWake(input, '<agent_wake/>')).resolves.toMatchObject({ status: 'completed' })
+    const wake = f.stream.mock.calls[1][0]
+    expect(wake.input.slice(0, first.input.length)).toEqual(first.input)
+    expect(wake.input.at(-1)).toMatchObject({ role: 'developer', content: expect.stringContaining('后台仅允许') })
+    expect(first.reasoning).toEqual({ effort: 'medium', summary: 'auto' })
+    expect(wake.reasoning).toEqual({ effort: 'medium' })
+    for (const key of ['model', 'instructions', 'tools', 'include']) expect(wake[key]).toEqual(first[key])
+    expect(f.stream.mock.calls[2][0].input.at(-1).output).toContain('未执行')
+    expect(f.mcpRuntime).toHaveBeenCalledOnce()
+    expect(callTool).not.toHaveBeenCalled()
+    expect(f.recall).toHaveBeenCalledOnce()
+    expect(f.persist.mock.calls[1][0].attachmentIds || []).toEqual([])
+    f.mcpConfig.mockResolvedValue({ version: 1, servers: [], builtIns: { send_image: false } })
+    await runGptBackgroundWake({ ...input, wakeId: input.wakeId + '-changed' }, '<agent_wake/>')
+    expect(f.stream.mock.calls[3][0].tools || []).toHaveLength(enabled ? 1 : 0)
+  })
+
+  it('fails before wake admission when a history attachment is unavailable', async () => {
+    const input = backgroundRequest()
+    f.history.mockResolvedValue({ ok: true, turns: [{ round_id: 1, source: 'gpt_subscription',
+      attachments: [{ id: 'a'.repeat(32), kind: 'image' }] }] })
+    f.attachments.mockRejectedValue(new Error('gone'))
+    await expect(runGptBackgroundWake(input, '<agent_wake/>')).resolves.toMatchObject({ status: 'failed' })
+    expect(f.begin).not.toHaveBeenCalled()
+    expect(f.stream).not.toHaveBeenCalled()
+  })
+
   it.each(['quiet', 'noop'])('persists %s wake metadata without a user message', async delivery => {
     const input = backgroundRequest()
     f.stream.mockImplementation(async (body, _signal, delta) => {
@@ -558,6 +812,7 @@ describe('GPT background wake', () => {
         wake_id: input.wakeId, ...(delivery === 'quiet' ? { delivery: 'quiet' } : {}),
       }) }),
     }))
+    expect(f.persist.mock.calls[0][0].raw.gpt_noop_history).toBe(delivery === 'noop' ? true : undefined)
     if (delivery === 'noop') expect(f.persist.mock.calls[0][0].agentWakeUpdate.agent_wake).not.toHaveProperty('delivery')
     expect(f.patch).not.toHaveBeenCalled()
   })
@@ -616,7 +871,7 @@ describe('GPT wake parity', () => {
     }))
   })
 
-  it.each(['agent_schedule', 'conversation_silence', 'agent_followup', 'agent_heartbeat'] as const)(
+  it.each(['agent_schedule', 'conversation_silence', 'agent_followup', 'agent_heartbeat', 'cache_keepalive'] as const)(
     'executes a classic %s and exposes only the existing wake tool in the background', async cause => {
       const input = { ...backgroundRequest(), cause }
       f.schedule.mockResolvedValue({ ok: true, schedule: { agent_wake_enabled: true } })

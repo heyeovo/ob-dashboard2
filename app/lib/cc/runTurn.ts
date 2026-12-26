@@ -199,6 +199,9 @@ export type RunTurnResult = {
   displaySegments?: VersionedDisplaySegments
   /** 本轮写入 Claude 原生 transcript 的 user UUID，用于与 Haven 成功轮次永久绑定。 */
   nativeTurnUuid?: string
+  /** 后台单独提交时使用本轮 SDK 实际会话，不能把请求前的 resumeHint 当作结果。 */
+  nativeSessionId?: string
+  rollingSeed?: RollingSeedDiagnostic & { source: string; newSessionId: string; contextRevision: number }
   interrupted?: boolean
   interruptedReason?: 'user_stop' | 'pro_limit'
   persistenceOutcome?: 'committed' | 'awaiting_commit' | 'explicit_failure' | 'indeterminate'
@@ -529,11 +532,7 @@ export async function runTurn(input: RunTurnInput): Promise<RunTurnResult> {
   let confirmedCacheRefreshAt = 0
   let nativeTurnUuid = ''
   let cacheDiagnostic: CacheDiagnostic | undefined
-  let rollingSeedDiagnostic: (RollingSeedDiagnostic & {
-    source: string
-    newSessionId: string
-    contextRevision: number
-  }) | undefined
+  let rollingSeedDiagnostic: RunTurnResult['rollingSeed']
   const currentCacheDiagnostic = (): CacheDiagnostic | undefined => cacheDiagnostic
     ? {
         ...cacheDiagnostic,
@@ -588,6 +587,7 @@ export async function runTurn(input: RunTurnInput): Promise<RunTurnResult> {
       wakeState.schedule?.followup_min_minutes || 3,
       wakeState.schedule?.alarms || [],
       turnKind === 'agent_wake' ? wakeState.schedule?.followup_at || '' : '',
+      wakeState.schedule?.wake_mcp_enabled === true,
     )
 
     // 10.4：跨引擎补齐与召回排除都以 Haven 为事实源。每轮重读，才能跨刷新、
@@ -1403,6 +1403,8 @@ export async function runTurn(input: RunTurnInput): Promise<RunTurnResult> {
         cacheDiagnostic: currentCacheDiagnostic(),
         displaySegments,
         nativeTurnUuid: turnUuid,
+        nativeSessionId: live.ccSessionId || undefined,
+        rollingSeed: rollingSeedDiagnostic,
         interrupted: interrupted || undefined,
         interruptedReason: interruptedReason || undefined,
         persistenceOutcome: 'awaiting_commit',
@@ -1521,6 +1523,7 @@ export async function runTurn(input: RunTurnInput): Promise<RunTurnResult> {
           user_activity_at: new Date(startedAt).toISOString(),
           model_activity_at: modelRequestStartedAt ? new Date(modelRequestStartedAt).toISOString() : '',
           cache_refresh_at: confirmedCacheRefreshAt ? new Date(confirmedCacheRefreshAt).toISOString() : '',
+          arm_long_silence: !interrupted,
           sample_silence: !interrupted,
           silence_policy_version: 'conversation-silence-v1',
           wake_ops: wakeOps,

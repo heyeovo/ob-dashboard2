@@ -302,9 +302,9 @@ export default function ModelsSettingsPage() {
             <section className="rounded-[var(--radius-lg)] border border-[var(--color-border-light)] bg-[var(--color-surface)] p-4 sm:p-5">
               <div className="mb-4 flex items-start justify-between gap-4">
                 <div>
-                  <h2 className="font-semibold text-[var(--color-text-heading)]">日回顾模型</h2>
+                  <h2 className="font-semibold text-[var(--color-text-heading)]">日回顾 API 模型</h2>
                   <p className="mt-1 text-xs leading-5 text-[var(--color-text-tertiary)]">
-                    按「自动化与状态」中设置的时间整理上一 OB 日（04:00–次日 04:00）；单独保存，不进入记忆桶或语义召回。
+                    以下连接仅供 API 使用。前往 <Link href="/settings/automation#daily-review" className="text-[var(--color-primary)] underline">自动化与状态</Link> 选择 GPT 订阅、Claude Pro 或 API 中转站。
                   </p>
                 </div>
                 <label className="flex shrink-0 items-center gap-2 text-sm">

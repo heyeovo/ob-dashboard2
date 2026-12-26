@@ -90,6 +90,7 @@ export type HavenConversationSession = {
   persona_id: string
   title: string
   local_engine_preference: 'cc' | 'selfhost' | 'gpt_subscription'
+  gpt_wake_failure?: 'quota' | 'failed'
   gpt_subscription_overrides?: { model?: string; effort?: string }
   selfhost_overrides: Record<string, unknown>
   cc_overrides: {
@@ -221,7 +222,16 @@ export type AgentWakeSchedule = {
   profile_id: string
   session_id: string
   lane_id: string
+  wake_enabled: boolean
   keepalive_enabled: boolean
+  keepalive_minutes: number
+  keepalive_daily_limit: number
+  keepalive_idle_hours: number
+  keepalive_sleep_enabled: boolean
+  keepalive_sleep_start: string
+  keepalive_sleep_end: string
+  keepalive_count: number
+  wake_mcp_enabled: boolean
   keepalive_paused_until_user: boolean
   agent_wake_enabled: boolean
   conversation_silence_enabled: boolean

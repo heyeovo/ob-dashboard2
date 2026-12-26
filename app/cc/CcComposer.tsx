@@ -71,7 +71,7 @@ type Props = {
   sessionId: string
   value: string
   onChange: (v: string) => void
-  onSubmit: (attachments: CcAttachment[]) => void
+  onSubmit: (attachments: CcAttachment[], onGptAccepted: () => void) => void
   onStop: () => void
   onClearKind?: (kind: 'image' | 'file') => Promise<boolean>
   activeImageCount?: number
@@ -206,15 +206,21 @@ export default function CcComposer({
   }
 
   const addFiles = async (files: File[]) => {
-    if (imageOnly && files.some(file => !['image/jpeg', 'image/png', 'image/webp'].includes(file.type))) {
+    // The FileList is already copied. Allow reselecting the same photo after a limit warning.
+    for (const input of [cameraRef.current, photoRef.current, documentRef.current]) {
+      if (input) input.value = ''
+    }
+    if (!files.length) return
+    if (uploading) return onError?.('附件正在上传，请完成后再添加。')
+    if (imageOnly && files.some(file => !ACCEPTED_IMAGE_TYPES.has(file.type))) {
       onError?.('GPT 目前只支持 JPEG、PNG 或 WebP 图片。'); return
     }
-    const remaining = (imageOnly ? 1 : MAX_ATTACHMENTS) - attachments.length
-    if (imageOnly && files.length > remaining) return onError?.('GPT 每轮最多发送 1 张图片，请先移除已有附件。')
-    if (remaining <= 0) return onError?.('每轮图片和文件合计最多 4 个')
+    const remaining = MAX_ATTACHMENTS - attachments.length
+    const limitMessage = imageOnly ? `GPT 每轮最多发送 ${MAX_ATTACHMENTS} 张图片` : `每轮图片和文件合计最多 ${MAX_ATTACHMENTS} 个`
+    if (remaining <= 0) return onError?.(limitMessage)
     const supported = files.filter(file => file.type.startsWith('image/') || isSupportedDocument(file))
     if (!supported.length) return onError?.('只支持 JPEG、PNG、WebP、PDF、DOCX、MD、TXT、CSV')
-    if (supported.length > remaining) onError?.('每轮图片和文件合计最多 4 个，多余内容没有加入')
+    if (supported.length > remaining) onError?.(`${limitMessage}，多余内容没有加入`)
     setUploading(true)
     try {
       const limited = supported.slice(0, remaining)
@@ -230,9 +236,6 @@ export default function CcComposer({
       onError?.(error instanceof Error ? error.message : '附件处理失败')
     } finally {
       setUploading(false)
-      for (const input of [cameraRef.current, photoRef.current, documentRef.current]) {
-        if (input) input.value = ''
-      }
     }
   }
 
@@ -247,13 +250,15 @@ export default function CcComposer({
 
   const submit = () => {
     if (disabled || sending) return
-    if (imageOnly && (attachments.length > 1 || attachments.some(item => item.kind !== 'image'))) {
-      onError?.('GPT 每轮只支持 1 张图片，请先移除不支持的附件。'); return
+    if (imageOnly && (attachments.length > MAX_ATTACHMENTS || attachments.some(item => item.kind !== 'image'))) {
+      onError?.(`GPT 每轮最多发送 ${MAX_ATTACHMENTS} 张图片，请先移除多余的图片或文档。`); return
     }
     if (uploading || (value.trim().length === 0 && attachments.length === 0)) return
-    const sent = attachments
-    setAttachments([])
-    onSubmit(sent)
+    if (!imageOnly) setAttachments([])
+    onSubmit(attachments, () => {
+      const sent = new Set(attachments.map(item => item.id))
+      setAttachments(current => current.filter(item => !sent.has(item.id)))
+    })
   }
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -332,7 +337,7 @@ export default function CcComposer({
                   <div className="min-w-0"><div className="truncate text-xs font-medium">{attachment.filename}</div><div className="text-2xs text-[var(--color-text-tertiary)]">{attachment.textTruncated ? '已截断' : '已读取'}</div></div>
                 </div>
               )}
-              <button type="button" aria-label={`移除 ${attachment.filename}`} className="absolute right-1 top-1 flex size-5 items-center justify-center rounded-full bg-[var(--color-overlay)]/55 text-xs text-[var(--color-on-primary)]" onClick={() => void removeAttachment(attachment)}>×</button>
+              <button type="button" disabled={imageOnly && sending} aria-label={`移除 ${attachment.filename}`} className="absolute right-1 top-1 flex size-5 items-center justify-center rounded-full bg-[var(--color-overlay)]/55 text-xs text-[var(--color-on-primary)]" onClick={() => void removeAttachment(attachment)}>×</button>
             </div>
           ))}
           {uploading ? <div className="flex h-16 min-w-20 items-center justify-center rounded-xl bg-[var(--color-surface-secondary)] px-3 text-2xs text-[var(--color-text-tertiary)]">解析上传中</div> : null}
@@ -340,7 +345,7 @@ export default function CcComposer({
       ) : null}
 
       <input ref={cameraRef} type="file" accept="image/jpeg,image/png,image/webp" capture="environment" className="hidden" onChange={event => void addFiles([...(event.target.files || [])])} />
-      <input ref={photoRef} type="file" accept="image/jpeg,image/png,image/webp" multiple={!imageOnly} className="hidden" onChange={event => void addFiles([...(event.target.files || [])])} />
+      <input ref={photoRef} type="file" accept="image/jpeg,image/png,image/webp" multiple className="hidden" onChange={event => void addFiles([...(event.target.files || [])])} />
       <input ref={documentRef} type="file" accept={DOCUMENT_ACCEPT} multiple className="hidden" onChange={event => void addFiles([...(event.target.files || [])])} />
 
       {menuOpen ? (

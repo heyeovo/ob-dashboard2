@@ -78,7 +78,7 @@ export async function runBackgroundWake(input: BackgroundWakeInput): Promise<Bac
   try {
     const loaded = await loadBackgroundTurnInputs(sessionId, true)
     if (loaded.engine === 'gpt_subscription') {
-      if (input.cause === 'cache_keepalive' || input.laneId !== 'gpt_subscription') {
+      if (input.laneId !== 'gpt_subscription') {
         return { status: 'superseded', reason: 'claimed_lane_is_not_active' }
       }
       const { runGptBackgroundWake } = await import('@/app/lib/gptSubscription/runner')
@@ -87,7 +87,7 @@ export async function runBackgroundWake(input: BackgroundWakeInput): Promise<Bac
         { requestId: input.wakeId })
       return gated.status === 'deferred' ? gated : gated.value
     }
-    if (GPT_WAKE_CAUSES.some(cause => cause === input.cause)) {
+    if (input.cause === 'agent_heartbeat' || (!input.laneId && GPT_WAKE_CAUSES.some(cause => cause === input.cause))) {
       return { status: 'superseded', reason: 'claimed_lane_is_not_active' }
     }
     const expectedLane = input.laneId?.trim() || ''
@@ -233,8 +233,21 @@ export async function runBackgroundWake(input: BackgroundWakeInput): Promise<Bac
             engine: 'cc',
             cred_mode: current.config.cred,
             cc_lane_id: current.laneId,
+            // Haven 用 cred_mode + provider_id 归档线路，cc_lane_id 只作核对。
+            provider_id: current.config.providerId || undefined,
+            cc_session_id: turnResult.nativeSessionId,
+            rolling_context_revision: current.config.contextRevision || 0,
+            rolling_seed: turnResult.rollingSeed,
             cc_turn_uuid: turnResult.nativeTurnUuid || undefined,
+            mode: current.config.mode,
             model: current.config.model,
+            settings: {
+              cred: current.config.cred,
+              provider_id: current.config.providerId || undefined,
+              model: current.config.model,
+              effort: current.config.effort || undefined,
+              thinking_on: current.config.thinking,
+            },
             persona_id: current.persona.id,
             usage: turnResult.usage || undefined,
             cache_diagnostic: turnResult.cacheDiagnostic || undefined,

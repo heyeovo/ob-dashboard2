@@ -126,6 +126,16 @@ function normalizeJournals(payload: unknown): JournalEntry[] {
   })
 }
 
+// GPT learns the live room permission only after MCP discovery.
+export async function withRollingRoomDoors(session: FixedWindowSource, sessionId: string, content: string) {
+  if (session.rolling_context?.strategy !== 'daily_rolling') return content
+  const doors = await loadRoomDoors(sessionId, session.context_revision || 0)
+  if (!doors) return content
+  if (!content) return buildRollingWindowAppend(session, [], [], [], [], [], [], [], doors)
+  const end = '</rolling_window_context>'
+  return content.endsWith(end) ? content.slice(0, -end.length) + doors + '\n\n' + end : content
+}
+
 export function buildRollingWindowAppend(
   session: FixedWindowSource,
   _turns: HavenTurn[],
@@ -197,7 +207,7 @@ export async function loadRollingWindowAppend(
   sessionId: string,
   session: FixedWindowSource,
   days: ConversationContextDay[],
-  options: { upToTurnId?: number; logDiagnostics?: boolean; persistPinnedSnapshot?: boolean; includeRooms?: boolean } = {},
+  options: { loadedTurns?: HavenTurn[]; upToTurnId?: number; logDiagnostics?: boolean; persistPinnedSnapshot?: boolean; includeRooms?: boolean } = {},
 ): Promise<{
   content: string
   history: HavenTurn[]
@@ -223,9 +233,9 @@ export async function loadRollingWindowAppend(
     .filter(day => day.turn_count > 0 && (modes[day.day] || 'raw') === 'raw')
     .map(day => day.day)
   const [turnResult, bucketPayload, journalPayload] = await Promise.all([
-    rawDays.length > 0
-      ? listAllTurns(sessionId, { chatDays: rawDays, includeRaw: true })
-      : Promise.resolve({ ok: true, turns: [], error: '' }),
+    options.loadedTurns !== undefined || !rawDays.length
+      ? Promise.resolve({ ok: true, turns: options.loadedTurns ?? [], error: '' })
+      : listAllTurns(sessionId, { chatDays: rawDays, includeRaw: true }),
     getBuckets(true),
     selectedJournalIds !== null && selectedJournalIds !== undefined && selectedJournalIds.length > 0
       ? getJournals()

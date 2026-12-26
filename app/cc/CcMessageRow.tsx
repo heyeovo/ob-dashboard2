@@ -1,4 +1,5 @@
 'use client'
+import GptNotice from './GptNotice'
 import CcGptUsage, { GptUsageTokenButton } from './CcGptUsage'
 
 import CcSentImage from './CcSentImage'
@@ -216,6 +217,8 @@ export default function CcMessageRow({
   const persona = personaProp || FALLBACK_PERSONA
   const shownModel = modelLabel(message.model || '')
   const gpt = message.engine === 'gpt_subscription'
+  const quota = gpt && !isUser && !message.streaming && message.gptQuotaExceeded
+    && (message.gptOutcome === 'failed' || message.deliveryState === 'not_saved' || message.deliveryState === 'persistence_unknown')
   const usage = gpt ? null : message.usage || null
   const { showRuntimeInfo, showTokenInfo } = useChatDisplayPreferences()
   const [menuOpen, setMenuOpen] = useState(false)
@@ -377,6 +380,12 @@ export default function CcMessageRow({
           </div>
         ) : null}
         {usage && usageOpen ? <UsageDetails usage={usage} /> : null}
+        {gpt && showTokenInfo ? (
+          <div className="mt-1 flex items-center text-meta text-[var(--color-text-tertiary)]">
+            <GptUsageTokenButton usage={message.gptUsage} onClick={() => setUsageOpen(open => !open)} />
+          </div>
+        ) : null}
+        {gpt && showTokenInfo && usageOpen ? <CcGptUsage usage={message.gptUsage} elapsedMs={message.gptElapsedMs} /> : null}
       </div>
     )
   }
@@ -831,7 +840,7 @@ export default function CcMessageRow({
         {wakeDisplayLines(message).map((line, index) => <div key={index} className="mt-1 text-2xs text-[var(--color-text-tertiary)]">{line}</div>)}
 
         {/* 被停止的半截回复：在正文下方标一句，不跟完整回复混着看 */}
-        {message.interrupted && !message.streaming ? (
+        {quota ? <GptNotice reply={message} /> : message.interrupted && !message.streaming ? (
           <div className="mt-1 text-meta text-[var(--color-text-tertiary)]">
             {gpt ? message.gptOutcome === 'cancelled' ? '已停止 · 部分回复已保存' : 'GPT 回复中断' : message.interruptedReason === 'pro_limit' ? 'Pro 额度中断' : '已停止生成'}
           </div>
@@ -872,7 +881,7 @@ export default function CcMessageRow({
                   <span className="text-xs text-[var(--color-text-tertiary)]">{message.deliveryNote}</span>
                 ) : null}
               </>
-            ) : message.deliveryState && !['saved', 'replayed', 'generating', 'stopped'].includes(message.deliveryState) ? (
+            ) : !quota && message.deliveryState && !['saved', 'replayed', 'generating', 'stopped'].includes(message.deliveryState) ? (
               <>
                 <button
                   type="button"
@@ -969,9 +978,11 @@ export default function CcMessageRow({
         ) : null}
 
         {gpt && !isUser ? <div className="mt-1 text-xs text-[var(--color-text-tertiary)]">
-          {message.gptOutcome === 'failed' && message.deliveryNote ? <p role="alert" className="mt-1 break-words text-[var(--color-danger)]">{message.deliveryNote}</p> : null}
+          {!quota && message.gptOutcome === 'failed' && message.deliveryNote ? <p role="alert" className="mt-1 break-words text-[var(--color-danger)]">{message.deliveryNote}</p> : null}
           {['not_saved', 'persistence_unknown'].includes(message.deliveryState || '') ? <>
-            <p className="mt-1 break-words text-[var(--color-danger)]">{message.deliveryNote}</p>
+            <p className="mt-1 break-words text-[var(--color-danger)]">{quota
+              ? message.deliveryState === 'not_saved' ? '本轮未保存' : '保存状态待确认'
+              : message.deliveryNote}</p>
             <button type="button" onClick={() => onRetryPersistence?.(message)} className="min-h-11 text-[var(--color-primary)]">
               {message.gptRetryRequest ? '核对并重试保存原请求' : '核对保存状态'}
             </button>

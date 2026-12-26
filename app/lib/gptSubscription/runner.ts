@@ -10,9 +10,11 @@ import { beginAgentWakeRun, getAgentWakeSchedule, getConversationSession, getTur
 import { type BackgroundWakeInput, type BackgroundWakeResult } from '../cc/backgroundWakeTurn'
 import { AGENT_WAKE_QUIET_MARKER, beginAgentWakeTurn, endAgentWakeTurn, parseAgentWakeNoop, parseAgentWakeQuiet,
   type AgentWakeDecision } from '../cc/agentWakeTool'
-import { refreshAgentWakePromptConfig } from '../cc/agentWakePrompt'
+import { currentWakePrompt, refreshAgentWakePromptConfig } from '../cc/agentWakePrompt'
 import { buildDisplaySegments } from '../cc/displaySegments'
-import { loadRollingWindowAppend } from '../cc/windowPrompt'
+import { appendTextProcess, appendThinkingProcess, closeThinkingProcess, enterRoom, leaveRoom, newTurnBucket } from '../cc/processCollector'
+import { sealRoomVisits } from '../cc/room'
+import { loadRollingWindowAppend, withRollingRoomDoors } from '../cc/windowPrompt'
 import { createTurnBroadcast, finishTurn, publishTurn, turnStream, type TurnBroadcast } from '../cc/turnBroadcast'
 import { drainRejection, trackDrainWork } from '../serverDrain'
 import { buildGptContext } from './context'
@@ -21,7 +23,7 @@ import { resolveAttachments } from '../havenAttachments'
 import { attachSend, detachSend, type CcSend } from '../ccChannel'
 import { buildGptAudit, gptModelBodyHash } from './audit'
 import { GPT_TOOL_STEPS, openGptTools } from './tools'
-import { controlGptRequest, GptTransportError, streamGpt, type GptModelInput } from './transport'
+import { checkGptInputSize, GPT_REQUEST_BYTES, controlGptRequest, GptTransportError, streamGpt, type GptModelInput } from './transport'
 import { GPT_ENGINE, gptError, type GptDone, type GptError, type GptEventMap, type GptRequest, type GptUsage } from './contract'
 
 export const GPT_TURN_TIMEOUT_MS = 9 * 60_000
@@ -58,6 +60,10 @@ function replay(job: Job, turn: HavenTurn) {
   const stored = raw(turn)
   send(job, 'start', { session_id: job.request.session_id, request_id: job.request.request_id, at: job.turn.startedAt, idempotent_replay: true })
   send(job, 'init', { engine: GPT_ENGINE, model: turn.model, session_id: turn.session_id, request_id: job.request.request_id })
+  replayProcess(job, stored, turn.assistant_text)
+  replayDone(job, turn, stored)
+}
+function replayProcess(job: Job, stored: Record<string, unknown>, assistantText: string) {
   if (stored.recall && typeof stored.recall === 'object') {
     const recall = stored.recall as GptEventMap['recall'] & { additional_context?: string }
     const modules = recall.modules ?? splitRecallModules(recall.additional_context || '', recall.card_count)
@@ -67,14 +73,20 @@ function replay(job: Job, turn: HavenTurn) {
   if (Array.isArray(stored.process) && stored.process.length) {
     let replayedText = false
     for (const event of stored.process as CcProcessEvent[]) {
+      if (event.type === 'thinking') send(job, 'thinking', {
+        id: event.id, text: event.text, startedAt: event.startedAt ?? job.turn.startedAt, durationMs: event.durationMs,
+      })
       if (event.type === 'text') {
         send(job, 'delta', { id: event.id, text: event.text })
         replayedText = true
       }
+      if (event.type === 'room') send(job, 'room_leave', event)
       if (event.type === 'tool') send(job, 'tool', tools.get(event.tool.id) || event.tool)
     }
-    if (!replayedText && turn.assistant_text) send(job, 'delta', { id: 'text-0', text: turn.assistant_text })
-  } else if (turn.assistant_text) send(job, 'delta', { id: 'text-0', text: turn.assistant_text })
+    if (!replayedText && assistantText) send(job, 'delta', { id: 'text-0', text: assistantText })
+  } else if (assistantText) send(job, 'delta', { id: 'text-0', text: assistantText })
+}
+function replayDone(job: Job, turn: HavenTurn, stored: Record<string, unknown>) {
   const outcome = stored.outcome === 'completed' ? 'completed' : stored.outcome === 'cancelled' ? 'cancelled' : 'failed'
   if (stored.generation_error) send(job, 'error', { ...stored.generation_error as GptError, partial_saved: true })
   const done: GptDone = { request_id: job.request.request_id, turn_id: turn.id, round_id: turn.round_id,
@@ -141,11 +153,44 @@ function addUsage(previous: GptUsage | null, current: GptUsage | null): GptUsage
     cached_tokens: sum('cached_tokens'), reasoning_tokens: sum('reasoning_tokens') }
 }
 
+// null denotes the outgoing message. Only load images belonging to the selected GPT history.
+async function resolveGptImages(request: GptRequest, history: HavenTurn[], signal: AbortSignal) {
+  const images = new Map<number | null, string[]>()
+  let bytes = 0
+  async function load(ids: string[], turn?: HavenTurn) {
+    if (!ids.length) return
+    signal.throwIfAborted()
+    const resolved = await resolveAttachments(ids, request.session_id, turn?.attachments)
+      .catch(() => { throw gptError(request.request_id, 'attachment_unavailable',
+        turn ? '无法读取历史图片，请清除失效附件或换窗继续' : '无法读取所选图片，请移除后重新选图') })
+    const urls = ids.map((id, index) => {
+      const item = resolved[index]
+      if (item?.id !== id || item.kind !== 'image' || !item.base64 || Buffer.byteLength(item.base64, 'base64') > 2 * 1024 * 1024) {
+        throw gptError(request.request_id, 'attachment_invalid', 'GPT 只支持压缩后每张不超过 2 MB 的 JPEG、PNG 或 WebP 图片')
+      }
+      const url = `data:${item.mime_type};base64,${item.base64}`
+      bytes += url.length
+      if (bytes >= GPT_REQUEST_BYTES - 1024) {
+        throw gptError(request.request_id, 'attachment_context_limit', '图片超过发送上限，请减少图片或换窗继续。')
+      }
+      return url
+    })
+    images.set(turn?.round_id ?? null, urls)
+  }
+  await load(request.attachment_ids || [])
+  for (const turn of history) {
+    if (turn.source !== GPT_ENGINE) continue
+    const ids = turn.attachments?.filter(item => item.kind === 'image' && !item.cleared).map(item => item.id)
+    if (ids?.length) await load(ids, turn)
+  }
+  return images
+}
+
 async function generate(job: Job, prepared: {
   session: NonNullable<Awaited<ReturnType<typeof getConversationSession>>['session']>
   persona: NonNullable<Awaited<ReturnType<typeof getPersona>>['persona']>
   history: HavenTurn[]; exclusions: string[]; rollingAppend: string; model: string
-  image?: Parameters<typeof buildGptContext>[0]['image']
+  images?: Parameters<typeof buildGptContext>[0]['images']
 }) {
   const request = job.request
   let text = ''
@@ -155,6 +200,10 @@ async function generate(job: Job, prepared: {
   let outcome: GptDone['outcome'] = 'failed'
   let completedAt: string | undefined
   let startedModel = false
+  const preparedAt = performance.now()
+  const preflightMs = Math.max(0, Date.now() - job.turn.startedAt)
+  let toolsAt = 0, toolsReadyAt = 0, catalogMs = 0, modelAt = 0
+  let stepsBeforeText = 0
   let recallData: Record<string, unknown> = {}
   let context: Record<string, unknown> = {}
   let runtimeContext: string | undefined
@@ -163,13 +212,89 @@ async function generate(job: Job, prepared: {
   let wakeOps: AgentWakeDecision[] = []
   let sampleSilence = false
   const toolEvents = new Map<string, CcToolEvent>()
+  const bucket = newTurnBucket()
   const process: CcProcessEvent[] = []
+  bucket.processEvents = process
+  const room = bucket.room
+  const exitRoom = () => {
+    const door = leaveRoom(bucket, request.session_id, request.request_id, job.wake ? 'agent_wake' : 'chat')
+    if (door) send(job, 'room_leave', door)
+  }
+  // Hold the adjacent summary until the first public delta or tool. Replay buffers
+  // cannot retract bytes already delivered to a browser.
+  let pendingSummary = ''
+  const flushSummary = () => {
+    if (pendingSummary) {
+      const text = pendingSummary
+      pendingSummary = ''
+      recordThinking(text)
+    }
+  }
   let outputBytes = 0
+  let stepStart = 0
+  let summaryBytes = 0
+  const showThinking = (text: string) => {
+    if (!text || job.wake) return
+    summaryBytes += Buffer.byteLength(text)
+    if (summaryBytes > 128 * 1024) return // Never sacrifice the answer for a long summary.
+    if (room.active) { appendThinkingProcess(bucket, text); return }
+    if (toolRuntime?.hasRoom) { pendingSummary += text; return }
+    recordThinking(text)
+  }
+  const recordThinking = (text: string) => {
+    const last = process.at(-1)
+    const current = last?.type === 'thinking' && last.durationMs == null
+      ? last : { type: 'thinking' as const, id: `thinking-${process.length}`, startedAt: stepStart, text: '' }
+    if (last !== current) process.push(current)
+    current.text += text
+    send(job, 'thinking', { id: current.id, startedAt: stepStart, text })
+  }
+  const finishThinking = () => {
+    if (room.active) { closeThinkingProcess(bucket, Date.now()); return }
+    flushSummary()
+    const last = process.at(-1)
+    if (last?.type !== 'thinking' || last.durationMs != null) return
+    last.durationMs = Math.max(0, Date.now() - stepStart)
+    send(job, 'thinking', { id: last.id, startedAt: stepStart, text: '', durationMs: last.durationMs })
+  }
   const forwardPermission: CcSend = (event, value) => {
+    if (room.active) return
     if (event === 'permission') send(job, event, value as GptEventMap['permission'])
     if (event === 'permission_resolved') send(job, event, value as GptEventMap['permission_resolved'])
   }
-  const showTool = (tool: CcToolEvent) => {
+  const showTool = (tool: CcToolEvent, isRoom = false) => {
+    const input = (tool.input || {}) as Record<string, unknown>
+    const action = isRoom ? input.action : undefined
+    if (tool.status === 'running') {
+      if (action === 'open' || (isRoom && room.active && room.roomId && (action === 'enter'
+        || (input.room_id && input.room_id !== room.roomId)))) exitRoom()
+      if (isRoom && action !== 'open' && !room.active) {
+        const { id, enteredAt, retractIds } = enterRoom(bucket, { room_id: input.room_id, title: action === 'enter' ? input.title : '' })
+        send(job, 'room_enter', { id, enteredAt, retractIds })
+        if (pendingSummary) { appendThinkingProcess(bucket, pendingSummary); pendingSummary = '' }
+      }
+      finishThinking()
+    }
+    if (room.active) {
+      if (tool.status === 'running') {
+        room.toolEvents.push(tool)
+        room.process.push({ type: 'tool', id: 'process-' + tool.id, tool })
+      } else {
+        const started = room.toolEvents.find(item => item.id === tool.id)
+        if (started) Object.assign(started, tool)
+        if (isRoom && action !== 'list' && tool.result) {
+          const header = tool.result.split('\n', 1)[0]
+          const match = /^(?:进门|出门|房间|写入) \[(room_[a-zA-Z0-9]+)\] ([^·]*)/.exec(header)
+          if (match) {
+            room.roomId = match[1]
+            if (action !== 'write') room.roomTitle = match[2].trim()
+          }
+          room.lockUntil = header.includes('锁已清除') ? '' : /锁至 ([0-9T:+.-]+)/.exec(header)?.[1] || room.lockUntil
+        }
+        if (action === 'leave') exitRoom()
+      }
+      return
+    }
     toolEvents.set(tool.id, tool)
     if (tool.status === 'running') {
       process.push({ type: 'tool', id: `process-${tool.id}`, tool })
@@ -178,8 +303,22 @@ async function generate(job: Job, prepared: {
       error: tool.error, durationMs: tool.durationMs || 0 })
   }
   const showDelta = (delta: string) => {
+    if (!delta) return
+    finishThinking()
     outputBytes += Buffer.byteLength(delta)
     if (outputBytes > 1024 * 1024) throw new GptTransportError('output_too_large', '回复过长，已停止并保留已有内容')
+    if (room.active) { appendTextProcess(bucket, delta); return }
+    if (!job.wake && !text && delta) {
+      const first = performance.now()
+      // Durations only. No request, session, account or content in diagnostics.
+      console.info('[gpt-first-text]', {
+        preflightMs, beforeToolsMs: Math.round(toolsAt - preparedAt),
+        toolsMs: Math.round(toolsReadyAt - toolsAt), catalogMs,
+        preparationMs: Math.round(modelAt - preparedAt),
+        streamToTextMs: Math.round(first - modelAt), stepsBeforeText,
+        totalMs: preflightMs + Math.round(first - preparedAt),
+      })
+    }
     text += delta
     const last = process.at(-1)
     if (last?.type === 'text') last.text += delta
@@ -207,45 +346,59 @@ async function generate(job: Job, prepared: {
     signal.throwIfAborted()
     sampleSilence = schedule?.conversation_silence_enabled === true
     if (schedule && (schedule.agent_wake_enabled || schedule.alarms?.length || schedule.followup_at)) {
-      await refreshAgentWakePromptConfig()
-      signal.throwIfAborted()
       wakeStateKey = `gpt:${job.owner}`
       beginAgentWakeTurn(wakeStateKey, job.wake ? 'background' : 'foreground',
         schedule.agent_wake_min_minutes, schedule.agent_wake_enabled, schedule.followup_min_minutes, schedule.alarms, schedule.followup_at)
     }
-    if (!job.wake || wakeStateKey) {
-      toolRuntime = await openGptTools(request.session_id, prepared.session.mcp_overrides, signal,
-        { background: Boolean(job.wake), wakeStateKey })
-      signal.throwIfAborted()
-      for (const warning of toolRuntime.warnings) {
-        const tool = { id: randomUUID(), name: `MCP · ${warning.server}`, status: 'error' as const, error: warning.error }
-        showTool({ ...tool, status: 'running' })
-        showTool(tool)
-      }
+    if (job.wake || wakeStateKey) await refreshAgentWakePromptConfig('gpt')
+    signal.throwIfAborted()
+    const wakePrompt = currentWakePrompt('gpt')
+    const wakeMcp = schedule?.wake_mcp_enabled === true
+    toolsAt = performance.now()
+    toolRuntime = await openGptTools(request.session_id, prepared.session.mcp_overrides, signal,
+      { background: Boolean(job.wake), wakeStateKey, wakeMcp, wakeDescription: wakePrompt.tool_description, personaId: request.persona_id })
+    signal.throwIfAborted()
+    toolsReadyAt = performance.now()
+    for (const warning of toolRuntime.warnings) {
+      const tool = { id: randomUUID(), name: `MCP · ${warning.server}`, status: 'error' as const, error: warning.error }
+      showTool({ ...tool, status: 'running' })
+      showTool(tool)
     }
     const namespaces = toolRuntime?.namespaces || []
+    const catalogAt = performance.now()
     const capabilities = await getGptModelCapabilities(prepared.model, signal)
+    catalogMs = Math.round(performance.now() - catalogAt)
     const effort = request.effort ?? prepared.session.gpt_subscription_overrides?.effort ?? ''
     if (effort && !capabilities?.reasoningEfforts?.includes(effort)) {
       throw new GptTransportError('unsupported_effort', '当前模型未确认支持所选力度，请刷新模型列表或选择上游默认力度。')
     }
+    if (toolRuntime.roomEnabled) {
+      prepared.rollingAppend = await withRollingRoomDoors(prepared.session, request.session_id, prepared.rollingAppend)
+    }
     const assembled = buildGptContext({ ...prepared, recall: recalledText, text: request.text,
-      mcpEnabled: namespaces.length > 0, wake: Boolean(job.wake),
+      mcpEnabled: namespaces.length > 0, wake: Boolean(job.wake), wakeInstructions: wakePrompt.instructions, wakeMcp,
       modelContextLimit: capabilities?.contextWindow, toolDefinitions: namespaces })
     runtimeContext = assembled.auditParts.current_time
     context = assembled.context; send(job, 'context', context)
+    const summary = !job.wake && capabilities?.reasoningEfforts?.length
+      && (effort || capabilities.defaultReasoningEffort) !== 'none'
     let modelInput: GptModelInput = { model: prepared.model, instructions: assembled.instructions, input: assembled.input,
-      ...(effort ? { reasoning: { effort } } : {}),
+      ...(summary || effort ? { reasoning: { ...(effort ? { effort } : {}), ...(summary ? { summary: 'auto' as const } : {}) } } : {}),
       ...(namespaces.length ? { tools: namespaces, include: ['reasoning.encrypted_content'] } : {}) }
+    if (prepared.images?.size) checkGptInputSize({ ...modelInput, request_id: request.request_id })
     const audit = await controlGptRequest({ action: 'prepare', request_id: request.request_id,
       session_id: request.session_id, owner: job.owner, snapshot: buildGptAudit(prepared.model, assembled, modelInput) })
     if (!audit.ok) throw new GptTransportError(audit.code || 'audit_persistence_failed', '发送前审计记录未保存，本轮尚未发送', true)
     job.abort.signal.throwIfAborted()
     startedModel = true
+    modelAt = performance.now()
     for (let step = 0; ; step++) {
       signal.throwIfAborted()
+      stepsBeforeText = step
+      stepStart = Date.now()
       const result = await streamGpt({ ...modelInput, request_id: request.request_id, ...(step ? { step } : {}) },
-        signal, showDelta)
+        signal, showDelta, showThinking)
+      if (!result.continuation) finishThinking()
       usage = step ? addUsage(usage, result.usage) : result.usage
       // Cost usage sums tool steps; context occupancy describes only this model call.
       context = { ...context, input_tokens_actual: result.usage?.input_tokens ?? null,
@@ -254,7 +407,7 @@ async function generate(job: Job, prepared: {
       if (!result.continuation) break
       if (!toolRuntime) throw new GptTransportError('tool_unavailable', '本轮没有可执行的 MCP 工具')
       if (step >= GPT_TOOL_STEPS) throw new GptTransportError('tool_limit', '本轮已达到 MCP 工具续接上限')
-      const outputs = await toolRuntime.execute(result.continuation, showTool)
+      const outputs = await toolRuntime.execute(result.continuation, showTool, () => room.active ? room.roomId : null)
       modelInput = { ...modelInput, input: [...modelInput.input, ...result.continuation, ...outputs],
         ...(step + 1 === GPT_TOOL_STEPS ? { tool_choice: 'none' } : {}) }
       signal.throwIfAborted()
@@ -267,10 +420,21 @@ async function generate(job: Job, prepared: {
     send(job, 'context', context)
     send(job, 'usage', { usage })
   } catch (error) {
-    job.generationError = generationFailure(job, error, Boolean(prepared.image))
+    finishThinking()
+    job.generationError = generationFailure(job, error, Boolean(prepared.images?.size))
+    if (room.active || room.visits.length) job.generationError.message = '本轮中断，房间过程不会显示在聊天中。'
     outcome = job.abort.signal.aborted ? 'cancelled' : 'failed'
     if (!startedModel || job.wake) { send(job, 'error', job.generationError); return }
   } finally {
+    if (room.active) {
+      for (const item of room.toolEvents) {
+        if (item.status === 'running') Object.assign(item, { status: 'error', error: '本轮中断，执行状态未知。' })
+      }
+      exitRoom()
+    }
+    // A list-only call has no room to attach a visit to. Never pick an arbitrary door.
+    room.visits = room.visits.filter(visit => Boolean(visit.room_id))
+    await sealRoomVisits(bucket)
     for (const tool of toolEvents.values()) {
       if (tool.status === 'running') showTool({ ...tool, status: 'denied', error: '本轮中断，工具未执行。' })
     }
@@ -284,23 +448,26 @@ async function generate(job: Job, prepared: {
   const hasQuietMarker = Boolean(job.wake && text.trimStart().startsWith(AGENT_WAKE_QUIET_MARKER))
   const visibleText = noop ? '' : hasQuietMarker ? quiet?.text || '' : text
   const savedTools = [...toolEvents.values()]
-  const savedProcess = (job.wake ? process.filter(event => event.type === 'tool') : process).map(event => event.type === 'tool'
+  const savedProcess = (job.wake ? process.filter(event => event.type === 'tool' || event.type === 'room') : process).map(event => event.type === 'tool'
     ? { ...event, tool: { id: event.tool.id } } : event)
+  const saveProcess = savedTools.length > 0 || savedProcess.some(event => event.type === 'thinking' || event.type === 'room')
   const rawRecord = { version: 1, engine: GPT_ENGINE, model: prepared.model, request_id: request.request_id,
     gpt_request_fingerprint: job.fingerprint, rolling_context_revision: prepared.session.context_revision,
     gpt_runtime_context: runtimeContext,
+    ...(request.attachment_ids?.length ? { gpt_attachment_ids: request.attachment_ids } : {}),
     outcome, stop_reason: outcome, usage, response_id: responseId, official_request_id: officialRequestId,
+    ...(noop ? { gpt_noop_history: true } : {}),
     display_segments: job.wake ? buildDisplaySegments(visibleText) : undefined,
     recall: recallData, context, generation_error: job.generationError,
-    ...(savedTools.length ? { tools: savedTools, process: savedProcess } : {}) }
+    ...(saveProcess ? { tools: savedTools, process: savedProcess } : {}) }
   let rawPayload: typeof rawRecord | string = rawRecord
-  if (savedTools.length) {
+  if (saveProcess) {
     // Haven accepts pre-serialized JSON and replaces raw records beyond its character limit with a stub.
     rawPayload = JSON.stringify(rawRecord)
     if (rawPayload.length > HAVEN_RAW_CHAR_LIMIT) {
       // Drop duplicated display data first. The complete reply is stored separately as assistant_text.
       const compact = { ...rawRecord, display_segments: undefined,
-        process: savedProcess.filter(event => event.type === 'tool'), recall: { ...recallData, modules: undefined } }
+        process: savedProcess.filter(event => event.type === 'tool' || event.type === 'room'), recall: { ...recallData, modules: undefined } }
       rawPayload = JSON.stringify(compact)
       if (rawPayload.length > HAVEN_RAW_CHAR_LIMIT) {
         // Preserve tool results if the serialized recall text would still overflow the record.
@@ -317,7 +484,8 @@ async function generate(job: Job, prepared: {
       turnKind: 'agent_wake' as const,
       laneId: GPT_ENGINE,
       agentWakeUpdate: {
-        model_activity_at: new Date().toISOString(),
+        model_activity_at: completedAt,
+        cache_refresh_at: completedAt,
         wake_cause: job.wake.cause,
         wake_ops: wakeOps,
         agent_wake: {
@@ -330,6 +498,7 @@ async function generate(job: Job, prepared: {
       laneId: GPT_ENGINE,
       agentWakeUpdate: {
         model_activity_at: completedAt,
+        cache_refresh_at: completedAt,
         arm_long_silence: Boolean(text.trim()),
         sample_silence: sampleSilence,
         wake_ops: wakeOps,
@@ -400,28 +569,16 @@ export async function startGptTurn(request: GptRequest, signal: AbortSignal): Pr
     if (!initialized.ok || !initialized.session) throw gptError(request.request_id, 'haven_session_failed', '窗口设置已变化或无法保存，请刷新后重试', 'preflight', true)
     const session = initialized.session
     const rolling = session.rolling_context.strategy === 'daily_rolling'
-      ? await loadRollingWindowAppend(request.session_id, session, sessionResult.contextDays, { includeRooms: false })
+      ? await loadRollingWindowAppend(request.session_id, session, sessionResult.contextDays, { includeRooms: false, loadedTurns: history.turns })
       : { content: '', history: history.turns, pinnedBucketIds: [] }
     // Session/rolling preparation failures must not consume non-repeatable admission.
     // Keep admission immediately before handing off generation; an admitted request
     // still cannot repeat a model call, including after a process restart.
-    const currentImageId = request.attachment_ids?.[0]
-    const imageTurn = currentImageId ? undefined : [...rolling.history].reverse().find(turn => turn.source === GPT_ENGINE
-      && turn.attachments?.some(item => item.kind === 'image' && !item.cleared))
-    const imageId = currentImageId || imageTurn?.attachments?.find(item => item.kind === 'image' && !item.cleared)?.id
-    let image: Parameters<typeof buildGptContext>[0]['image']
-    if (imageId) {
-      if (currentImageId && history.turns.some(turn => turn.attachments?.some(item => item.id === currentImageId))) {
-        throw gptError(request.request_id, 'attachment_already_sent', '该图片已发送过，请重新选图')
-      }
-      const [resolved] = await resolveAttachments([imageId], request.session_id, imageTurn?.attachments)
-        .catch(() => { throw gptError(request.request_id, 'attachment_unavailable',
-          currentImageId ? '无法读取所选图片，请移除后重新选图' : '无法读取历史图片，请清除失效附件或重新发图') })
-      if (resolved?.kind !== 'image' || !resolved.base64 || Buffer.byteLength(resolved.base64, 'base64') > 2 * 1024 * 1024) {
-        throw gptError(request.request_id, 'attachment_invalid', 'GPT 只支持压缩后不超过 2 MB 的 JPEG、PNG 或 WebP 图片')
-      }
-      image = { url: `data:${resolved.mime_type};base64,${resolved.base64}`, roundId: imageTurn?.round_id ?? null }
+    if (request.attachment_ids?.length && history.turns.some(turn =>
+      turn.attachments?.some(item => request.attachment_ids?.includes(item.id)))) {
+      throw gptError(request.request_id, 'attachment_already_sent', '该图片已发送过，请重新选图')
     }
+    const images = await resolveGptImages(request, rolling.history, job.abort.signal)
     job.abort.signal.throwIfAborted()
     const claim = await controlGptRequest({ action: 'claim', request_id: request.request_id, session_id: request.session_id,
       fingerprint, owner: job.owner, user_activity: true })
@@ -432,7 +589,7 @@ export async function startGptTurn(request: GptRequest, signal: AbortSignal): Pr
     send(job, 'init', { engine: GPT_ENGINE, model, session_id: request.session_id, request_id: request.request_id })
     handedOff = true
     void generate(job, { session, persona: persona.persona, history: rolling.history, rollingAppend: rolling.content,
-      exclusions: [...new Set([...sessionResult.bucketExclusionIds, ...rolling.pinnedBucketIds])], model, image })
+      exclusions: [...new Set([...sessionResult.bucketExclusionIds, ...rolling.pinnedBucketIds])], model, images })
       .catch(() => send(job, 'error', { ...gptError(request.request_id, 'persistence_unknown', '无法确认保存结果，请用同一发送标识核对', 'persistence', true), persistence_unknown: true }))
       .finally(async () => { clearTimeout(timer); await finish(job) })
     return turnStream(turn, signal)
@@ -462,7 +619,8 @@ async function retryPersistence(previous: Job, signal: AbortSignal) {
       else send(job, 'error', gptError(job.request.request_id, 'request_id_reused', '发送标识已用于其他消息'))
     } else if (saved.ok) {
       send(job, 'init', { engine: GPT_ENGINE, model: job.draft!.model!, session_id: job.request.session_id, request_id: job.request.request_id })
-      if (job.draft!.assistantText) send(job, 'delta', { id: 'text-0', text: job.draft!.assistantText })
+      const raw = job.draft!.raw
+      replayProcess(job, typeof raw === 'string' ? JSON.parse(raw) : raw, job.draft!.assistantText)
       await persist(job)
     } else send(job, 'error', { ...gptError(job.request.request_id, 'persistence_unknown', '无法核对保存结果，请稍后重试', 'persistence', true), persistence_unknown: true })
   } catch {
@@ -553,8 +711,16 @@ export async function runGptBackgroundWake(input: BackgroundWakeInput, text: str
     const persona = await getPersona(session.persona_id, { signal: abort.signal })
     if (!persona.ok || !persona.persona) return { status: 'failed', error: '读取 GPT 窗口的协作者失败' }
     const rolling = session.rolling_context?.strategy === 'daily_rolling'
-      ? await loadRollingWindowAppend(sessionId, session, sessionResult.contextDays, { includeRooms: false })
+      ? await loadRollingWindowAppend(sessionId, session, sessionResult.contextDays, { includeRooms: false, loadedTurns: history.turns })
       : { content: '', history: history.turns, pinnedBucketIds: [] }
+    abort.signal.throwIfAborted()
+    let images: Awaited<ReturnType<typeof resolveGptImages>>
+    try {
+      images = await resolveGptImages(request, rolling.history, abort.signal)
+    } catch (error) {
+      if (abort.signal.aborted) return { status: 'superseded', reason: 'cancelled' }
+      return { status: 'failed', error: (error as GptError).message || '读取 GPT 历史图片失败' }
+    }
     abort.signal.throwIfAborted()
     const begun = await beginAgentWakeRun({ sessionId, laneId: GPT_ENGINE, wakeId, leaseOwner,
       scheduleVersion: input.scheduleVersion || 0, signal: abort.signal })
@@ -568,7 +734,7 @@ export async function runGptBackgroundWake(input: BackgroundWakeInput, text: str
     if (!claim.ok) return { status: 'superseded', reason: claim.code || 'schedule_superseded' }
     job.admitted = true
     await generate(job, { session, persona: persona.persona, history: rolling.history,
-      rollingAppend: rolling.content, exclusions: [], model })
+      rollingAppend: rolling.content, exclusions: [], model, images })
     if (job.done) return { status: 'completed', turnId: job.done.turn_id, laneId: GPT_ENGINE }
     const error = job.generationError
     if (abort.signal.aborted) return { status: 'superseded', reason: 'cancelled' }

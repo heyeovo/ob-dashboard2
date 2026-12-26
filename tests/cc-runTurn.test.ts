@@ -542,6 +542,15 @@ describe('runTurn：普通回复', () => {
     }
   })
 
+  it('returns the SDK session after a wake instead of persisting its old resume hint', async () => {
+    const result = await driveTurn([initMsg('native-after'), textDelta('醒了'), resultMsg()], {
+      turnKind: 'agent_wake', persistTurn: false, resumeHint: 'native-before',
+      config: makeConfig({ providerId: 'a', laneId: 'api:a' }),
+    }).promise
+    expect(result).toMatchObject({ ok: true, nativeSessionId: 'native-after', persistenceOutcome: 'awaiting_commit' })
+    expect(turns.recordTurn).not.toHaveBeenCalled()
+  })
+
   it('returns a persistent-safe cache diagnostic for cold starts and cold resumes', async () => {
     const config = makeConfig({
       personaAppend: 'private-persona-marker',
