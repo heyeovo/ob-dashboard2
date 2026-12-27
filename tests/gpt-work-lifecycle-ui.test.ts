@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { CcMessage } from '@/app/cc/types'
+import { turnsToMessages } from '@/app/cc/ccHistory'
 import { useGptWork } from '@/app/cc/useGptWork'
 
 // Keep hook refs across simulated window changes. recover() drives the same tick as the timer.
@@ -103,4 +104,67 @@ it('replays from zero when the old projection is gone and ignores overlapping ev
   await back.recover()
   expect(fetchMock.mock.calls[2][0]).toContain('after_seq=0')
   expect(back.messagesRef.current[1].text).toBe('first')
+})
+
+const savedRow = {
+  id: 9, round_id: 3, request_id: 'r', source: 'gpt_subscription', client: 'ob2-gpt-work',
+  user_text: 'task', assistant_text: 'first\n\nsecond', created_at: '2026-12-26T12:00:00Z',
+}
+function savedStatus() {
+  return Response.json({ ok: true, request_id: 'r', state: 'saved', active_turn: { user_text: 'task', started_at: 1 },
+    events: [{ seq: 2, message: { method: 'item/agentMessage/delta', params: { itemId: 'a', delta: ' partial' } } }] })
+}
+
+it('keeps a single stable pair until committed history replaces the live reply, then allows the next request', async () => {
+  const a = render('A')
+  fetchMock.mockResolvedValueOnce(running('r')).mockResolvedValueOnce(savedStatus())
+  await a.recover()
+  const keys = a.messagesRef.current.map(m => m.id)
+  const history = delay()
+  const poll = a.recover()
+  await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3))
+  expect(a.messagesRef.current.map(m => m.text)).toEqual(['task', 'first'])
+  history({ ok: true, turns: [savedRow] })
+  await poll
+  expect(a.messagesRef.current.map(m => m.renderKey)).toEqual(keys)
+  expect(a.messagesRef.current.map(m => m.text)).toEqual(['task', savedRow.assistant_text])
+  expect(a.messagesRef.current[1].revealDisplaySegments).toBeFalsy()
+  expect(a.lastRoundIdRef.current).toBe(3)
+  expect(a.saved).toHaveBeenCalledOnce()
+  fetchMock.mockResolvedValueOnce(Response.json({ ok: true })).mockResolvedValueOnce(Response.json({ ok: true, state: 'missing' }))
+  await a.send('next', [])
+  expect(JSON.parse(String(fetchMock.mock.calls[3][1]?.body))).toMatchObject({ expected_last_round_id: 3, text: 'next' })
+})
+
+it('never applies late native deltas or a disconnect over restored history on re-entry', async () => {
+  const a = render('A')
+  fetchMock.mockResolvedValueOnce(running('r'))
+  await a.recover()
+  render('B')
+  const back = render('A')
+  const late = delay()
+  const poll = back.recover()
+  back.messagesRef.current = turnsToMessages([savedRow])
+  const restored = back.messagesRef.current
+  late(await running('r').json())
+  await poll
+  expect(back.messagesRef.current).toBe(restored)
+  await back.recover(restored[1])
+  expect(fetchMock).toHaveBeenCalledTimes(2)
+  expect(back.setSending).toHaveBeenLastCalledWith(false)
+})
+
+it('keeps the original request locked while history is missing, then retries read-only', async () => {
+  const a = render('A')
+  fetchMock.mockResolvedValueOnce(running('r')).mockResolvedValueOnce(savedStatus())
+    .mockResolvedValueOnce(Response.json({ ok: true, turns: [{ ...savedRow, request_id: 'other' }] }))
+    .mockResolvedValueOnce(savedStatus()).mockResolvedValueOnce(Response.json({ ok: true, turns: [savedRow] }))
+  await a.recover()
+  await a.recover()
+  expect(a.messagesRef.current[1].deliveryState).toBe('detached')
+  await a.send('next', [])
+  await a.recover()
+  expect(fetchMock.mock.calls.every(([, init]) => !init?.method)).toBe(true)
+  expect(a.messagesRef.current[1].deliveryState).toBe('saved')
+  expect(a.messagesRef.current).toHaveLength(2)
 })

@@ -60,9 +60,9 @@ export function CcPermCard({
         })
       : [],
   )
-  const hasReusableRule =
-    !native && reusableRules.length > 0 && (request.kind === 'bash' || request.kind === 'web')
-  const ruleLabel = reusableRules
+  const hasReusableRule = native ? !!request.nativeRule :
+    reusableRules.length > 0 && (request.kind === 'bash' || request.kind === 'web')
+  const ruleLabel = native ? request.nativeRule + ' · 可在窗口设置中撤销' : reusableRules
     .map(rule =>
       rule.toolName === 'WebFetch'
         ? `网页域名：${String(rule.ruleContent || '').replace(/^domain:/, '')}`

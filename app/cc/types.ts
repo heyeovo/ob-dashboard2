@@ -297,6 +297,7 @@ export type CcPermRequest = {
   filePath: string
   command: string
   diff: CcDiffPreview | null
+  nativeRule?: string
   suggestions: Array<{
     type: string
     rules?: Array<{ toolName: string; ruleContent?: string }>

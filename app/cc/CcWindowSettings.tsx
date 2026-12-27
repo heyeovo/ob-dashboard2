@@ -3,6 +3,7 @@ import type { CcMcpConfig, CcBuiltInMcpServer } from '@/app/lib/ccMcpTypes'
 import { effectiveMcp } from '@/app/lib/windowMcp'
 import BodyPortal from '@/app/components/BodyPortal'
 import Link from 'next/link'
+import { WorkGrants } from './WorkGrants'
 import { useEffect, useState } from 'react'
 import type { RecallMode } from '@/app/lib/recallMode'
 import type { CcEngine, CcProUsage, CcSessionStats } from './types'
@@ -374,6 +375,7 @@ export default function CcWindowSettings({
           ) : (
           <>
           {/* ── 只读信息 ── */}
+          {isGpt && mode === 'work' && sessionId ? <WorkGrants key={sessionId} sessionId={sessionId} /> : null}
           <div className="mb-1">
             <div className={ROW}>
               <span className={KEY}>窗口名</span>

@@ -11,6 +11,10 @@ import { mergeTurnMessages } from './turnRecovery'
 
 type Options = Parameters<typeof useGptChat>[0]
 const endpoint = '/api/cc-chat-gpt-work'
+function hasSavedTurn(messages: CcMessage[], request: string) {
+  return messages.some(m => m.requestId === request && m.role === 'assistant' && m.fromHistory && m.deliveryState === 'saved')
+}
+
 export function useGptWork(options: Options) {
   const current = useRef(options); current.current = options
   // A slow status read must never consume a send. Only admission locks a window.
@@ -18,20 +22,30 @@ export function useGptWork(options: Options) {
   const polling = useRef<{ session: string } | null>(null)
   const visible = useCallback((o: Options) => current.current.enabled && current.current.ready
     && current.current.sessionId === o.sessionId && o.currentSessionRef.current === o.sessionId, [])
+  // History can arrive before a pending status response, including while the window is away.
+  const settled = useCallback((o: Options, request: string) => {
+    if (!hasSavedTurn(o.messagesRef.current, request)) return false
+    if (active.current.get(o.sessionId)?.request === request) {
+      active.current.delete(o.sessionId)
+      o.setSending(false)
+    }
+    return true
+  }, [])
   const tick = useCallback(async (id?: string) => {
     const o = current.current
     const turn = active.current.get(o.sessionId)
     if (!visible(o) || !o.sessionId || turn?.posting || polling.current?.session === o.sessionId
       || (id && turn && id !== turn.request) || document.visibilityState === 'hidden') return
+    const request = id || turn?.request
+    if (request && settled(o, request)) return
     const poll = { session: o.sessionId }
     polling.current = poll
     const isCurrent = () => polling.current === poll && visible(o)
-    const request = id || turn?.request
     try {
       const after = request ? o.messagesRef.current.find(m => m.requestId === request && m.role === 'assistant')?.gptWorkSeq || 0 : 0
       const response = await fetch(`${endpoint}?session_id=${encodeURIComponent(o.sessionId)}${request ? `&request_id=${encodeURIComponent(request)}&after_seq=${after}` : ''}`, { cache: 'no-store' })
       const data = await response.json()
-      if (!isCurrent()) return
+      if (!isCurrent() || (request && settled(o, request))) return
       if (!response.ok || !data.ok) throw new Error('无法核对工作状态')
       if (!data.active_turn) {
         if (request && data.state === 'missing') {
@@ -43,42 +57,45 @@ export function useGptWork(options: Options) {
         return
       }
       const requestId = String(data.request_id)
-      if (request && requestId !== request) return
+      if ((request && requestId !== request) || settled(o, requestId)) return
       active.current.set(o.sessionId, { request: requestId, posting: false })
-      o.setMessages(messages => ensureGptMessages(messages, { request_id: requestId, text: data.active_turn.user_text }, data.active_turn.started_at))
       const events = (data.events || []) as WorkEvent[]
-      o.setMessages(messages => messages.map(message => message.requestId === requestId && message.role === 'assistant'
-        ? { ...applyWorkEvents(message, events), deliveryState: data.state === 'saved' ? 'saved' : data.state === 'unknown' ? 'persistence_unknown' : 'generating',
-          streaming: !['saved', 'unknown', 'revoked'].includes(data.state),
-          ...(data.state === 'unknown' ? { deliveryNote: '执行结果尚未确定，请核对原请求；不会自动重跑命令。' } : {}) } : message))
       o.refreshPermissions?.()
-      const running = !['saved', 'unknown', 'revoked'].includes(data.state)
-      o.setSending(running)
       if (data.state === 'saved') {
+        // A terminal event page can be partial. Only render the committed history.
         const result = await fetch(`/api/cc-turns?session_id=${encodeURIComponent(o.sessionId)}&after_round_id=${Math.max(0, o.lastRoundIdRef.current - 1)}&limit=100&raw=1`, { cache: 'no-store' })
         const history = await result.json()
-        if (!isCurrent()) return
-        const turns = ((history.turns || []) as HavenTurnRow[]).filter(turn => turn.request_id === requestId)
-        if (result.ok && turns.length) {
-          o.setMessages(messages => mergeTurnMessages(messages, turnsToMessages(turns)))
-          o.lastRoundIdRef.current = Math.max(o.lastRoundIdRef.current, ...turns.map(turn => turn.round_id || 0))
-          active.current.delete(o.sessionId)
-          o.saved()
-        }
-      }
-    } catch {
-      if (isCurrent() && request) {
+        if (!isCurrent() || settled(o, requestId)) return
+        const saved = (history.turns as HavenTurnRow[] | undefined)?.find(t => t.request_id === requestId && t.source === 'gpt_subscription')
+        if (!result.ok || !saved) throw new Error('工作历史尚未同步')
+        o.setMessages(messages => mergeTurnMessages(messages, turnsToMessages([saved])))
+        o.lastRoundIdRef.current = Math.max(o.lastRoundIdRef.current, saved.round_id || 0)
+        active.current.delete(o.sessionId)
         o.setSending(false)
-        o.setMessages(messages => messages.map(message => message.requestId === request && message.role === 'assistant'
+        o.saved()
+        return
+      }
+      const running = !['unknown', 'revoked'].includes(data.state)
+      o.setMessages(messages => hasSavedTurn(messages, requestId) ? messages :
+        ensureGptMessages(messages, { request_id: requestId, text: data.active_turn.user_text }, data.active_turn.started_at)
+          .map(message => message.requestId === requestId && message.role === 'assistant'
+            ? { ...applyWorkEvents(message, events), deliveryState: running ? 'generating' : 'persistence_unknown',
+              streaming: running, deliveryNote: running ? undefined : '执行结果尚未确定，请核对原请求；不会自动重跑命令。' } : message))
+      o.setSending(running)
+    } catch {
+      if (isCurrent() && request && !settled(o, request)) {
+        o.setSending(false)
+        o.setMessages(messages => messages.map(message => message.requestId === request && message.role === 'assistant' && !message.fromHistory
           ? { ...message, streaming: false, deliveryState: 'detached', deliveryNote: '连接断开，服务器保留原工作；回来后核对，不重复执行。' } : message))
       }
     } finally { if (polling.current === poll) polling.current = null }
-  }, [visible])
+  }, [visible, settled])
   const send = useCallback(async (text: string, attachments: CcAttachment[], original?: GptRequest) => {
     const o = current.current
     if (!visible(o) || !o.sessionId) return
     if (original) { await tick(original.request_id); return }
-    if (active.current.has(o.sessionId)) { o.setError('请先核对上一项工作的执行与保存状态。'); return }
+    const previous = active.current.get(o.sessionId)
+    if (previous && !settled(o, previous.request)) { o.setError('请先核对上一项工作的执行与保存状态。'); return }
     if (attachments.length) { o.setError('工作窗口首版请直接给出文件路径或文字指令。'); return }
     if (!text.trim()) return
     if (o.messagesRef.current.some(message => ['detached', 'persistence_unknown', 'not_saved'].includes(message.deliveryState || ''))) {
@@ -104,7 +121,7 @@ export function useGptWork(options: Options) {
       o.setSending(false)
     } finally { turn.posting = false }
     if (visible(o)) await tick(id)
-  }, [tick, visible])
+  }, [tick, visible, settled])
   const recover = useCallback(async (message?: CcMessage) => { await tick(message?.requestId) }, [tick])
   const stop = useCallback(async () => {
     const o = current.current

@@ -573,6 +573,7 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
       const turns = payload.turns as HavenTurnRow[]
       const incoming = turnsToMessages(turns).map(message => (
         message.role === 'assistant' && (message.displaySegments?.length || 0) > 1
+          && !(mode === 'work' && message.engine === 'gpt_subscription')
           ? { ...message, revealDisplaySegments: true }
           : message
       ))
@@ -591,7 +592,7 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
     } finally {
       incrementalRefreshRef.current = false
     }
-  }, [historyLoading, refreshSessions, sending, sessionId])
+  }, [historyLoading, mode, refreshSessions, sending, sessionId])
 
   useEffect(() => {
     const tick = () => void refreshBackgroundTurns()
@@ -707,7 +708,7 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
           }
           const response = await fetch('/api/cc-chat-gpt-work', { method: 'POST', headers: { 'Content-Type': 'application/json' },
             signal: AbortSignal.timeout(15000),
-            body: JSON.stringify({ action: 'reply', session_id: sessionId, request_id: requestId, rpc_id: JSON.parse(decodeURIComponent(encoded)), decision: allow ? 'accept' : 'decline' }) })
+            body: JSON.stringify({ action: 'reply', session_id: sessionId, request_id: requestId, rpc_id: JSON.parse(decodeURIComponent(encoded)), decision: allow ? 'accept' : 'decline', ...(allow && opts?.scope && opts.scope !== 'once' ? { scope: opts.scope } : {}) }) })
           const data = await response.json()
           if (currentSessionRef.current !== sessionId) return
           if (!response.ok || !data.ok || data.state === 'missing') throw new Error('approval_not_confirmed')
@@ -841,7 +842,8 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
       const defaultPick = pickFromConfig(upstreamRef.current)
       const cached = historyCacheRef.current.get(nextId)
       if (cached) {
-        setMessages(cached.messages)
+        setMessages(cached.messages.map(message => message.revealDisplaySegments
+          ? { ...message, revealDisplaySegments: false } : message))
         setHandoffTranscript(cached.handoffTranscript || '')
         setHistoryTurnCount(cached.historyTurnCount)
         setHistoryBeforeId(cached.historyBeforeId)

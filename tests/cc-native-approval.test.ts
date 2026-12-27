@@ -52,7 +52,7 @@ beforeEach(async () => {
 })
 afterEach(() => { vi.unstubAllGlobals() })
 
-it('only offers one-time decisions for native files and commands, preserving CC and MCP suggestions', () => {
+it('only offers one-time decisions for native operations without a rule, preserving CC and MCP suggestions', () => {
   const { card, file } = render()
   const command = { ...file, kind: 'bash' as const, suggestions: [
     { type: 'addRules', behavior: 'allow', rules: [{ toolName: 'Bash', ruleContent: 'test' }] },
@@ -63,6 +63,14 @@ it('only offers one-time decisions for native files and commands, preserving CC 
   expect(labels({ ...file, id: 'cc-file' })).toContain('本次对话都放行')
   expect(labels({ ...command, id: 'cc-bash' })).toContain('始终允许')
   expect(labels({ ...file, id: 'mcp', kind: 'other' })).toEqual(['仅这次批准', '拒绝'])
+})
+
+it.each([['本次对话允许', 'session'], ['始终允许', 'always']])('passes %s only for an explicit rule', async (label, scope) => {
+  const { file, card } = render()
+  fetchMock.mockResolvedValueOnce(Response.json({ ok: true })).mockResolvedValueOnce(status())
+  const selected = card({ ...file, nativeRule: 'fixture' }).find(b => b.props.children === label)!
+  await selected.props.onClick()
+  expect(JSON.parse(String(posts()[0][1]?.body))).toMatchObject({ decision: 'accept', scope })
 })
 
 it.each(['offline', 'http'])('unlocks the same pending RPC after %s failure and accepts one explicit retry', async failure => {

@@ -10,6 +10,7 @@ import { openGptTools } from '../gptSubscription/tools'
 import { getGptModelCapabilities } from '../gptSubscription/modelCapabilities'
 import type { WorkInput, WorkEvent } from './protocol'
 import { WORK_MCP_TOOLS } from './protocol'
+import { nativeVerdict, type ApprovalStatus } from './approval'
 
 export async function workControl(body: Record<string, unknown>) {
   const response = await gptGateway('work', body, AbortSignal.timeout(45000))
@@ -49,6 +50,28 @@ export async function startWork(input: WorkInput) {
   } finally { await tools.close() }
 }
 
+export async function replyToWork(session: string, request: string, rpc: number | string,
+  decision: 'accept' | 'decline', scope: 'once' | 'session' | 'always' = 'once') {
+  const reply = { action: 'reply', session_id: session, request_id: request, rpc_id: rpc, decision }
+  if (scope === 'once') return workControl(reply)
+  if (decision !== 'accept' || !['session', 'always'].includes(scope)) throw new Error('授权范围无效')
+  // 重读 Haven 的原生 RPC。浏览器不能提供规则、命令、路径或授权键。
+  const status: ApprovalStatus = await workControl({ action: 'status', session_id: session, request_id: request })
+  const pending = status.pending?.find(p => p.rpc_id === rpc)
+  const rule = pending && nativeVerdict(status, pending).rule
+  if (!rule) throw new Error('该操作不能保存授权，请刷新审批卡')
+  return workControl({ ...reply, grant: { ...rule, scope } })
+}
+
+export async function serviceNativeApprovals(session: string, request: string, status: ApprovalStatus, signal: AbortSignal) {
+  for (const rpc of status.pending || []) {
+    if (signal.aborted) return
+    if (!nativeVerdict(status, rpc).auto) continue
+    // Haven 对 pending → answered 做原子检查。失败后仅在新状态仍为 pending 时重试。
+    try { await replyToWork(session, request, rpc.rpc_id, 'accept') } catch { /* 下次轮询核对 */ }
+  }
+}
+
 // Durable claim precedes MCP execution. Another server or a restart cannot retry a side effect.
 const servicing = new Set<string>()
 const monitors = new Map<string, AbortController>()
@@ -63,6 +86,7 @@ export function monitorWork(session: string, request: string) {
         const status = await workControl({ action: 'status', session_id: session, request_id: request })
         if (['saved', 'revoked', 'missing', 'unknown'].includes(status.state)) break
         serviceWorkTools(session, request, status.pending || [], abort.signal)
+        await serviceNativeApprovals(session, request, status, abort.signal)
         await new Promise(resolve => setTimeout(resolve, 1000))
       }
     } catch { /* Original request remains in Haven; reconnect reads it without dispatching. */ }
