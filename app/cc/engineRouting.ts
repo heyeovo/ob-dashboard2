@@ -84,7 +84,8 @@ export function deliveryFromError(payload: Record<string, unknown>): {
   return { state: 'not_saved', note: message, keepGenerated: false }
 }
 
-export function newTurnRequestId(): string {
+export function newTurnRequestId(voiceId?: string): string {
+  if (voiceId && /^[a-f0-9]{32}$/.test(voiceId)) return `voice-${voiceId}`
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID()
   }

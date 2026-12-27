@@ -118,7 +118,7 @@ export function useGptChat(options: Options) {
     }
   }, [])
 
-  const send = useCallback(async (text: string, attachments: CcAttachment[], original?: GptRequest, onAccepted?: () => void) => {
+  const send = useCallback(async (text: string, attachments: CcAttachment[], original?: GptRequest, onAccepted?: () => void, voiceId?: string) => {
     const o = current.current
     if (!o.enabled || !o.ready || !o.sessionId || !o.personaId || busy.current || o.abortRef.current) return
     if (!original && o.mode === 'work') { o.setError('GPT 不支持工作模式。请使用闲聊窗口，或新建窗口。'); return }
@@ -132,7 +132,7 @@ export function useGptChat(options: Options) {
       o.setError('上一条 GPT 请求尚未确认，请先核对保存状态。'); return
     }
     const request: GptRequest = original || { session_id: o.sessionId, persona_id: o.personaId,
-      request_id: newTurnRequestId(), text: text.trim(), expected_last_round_id: o.lastRoundIdRef.current,
+      request_id: newTurnRequestId(voiceId), text: text.trim(), expected_last_round_id: o.lastRoundIdRef.current,
         model: o.model, ...(o.effort ? { effort: o.effort } : {}), mode: 'chat', ...o.requestContext(),
       ...(attachments.length ? { attachment_ids: attachments.map(item => item.id) } : {}) }
     if (request.session_id !== o.sessionId || (!request.text.trim() && !request.attachment_ids?.length)) return

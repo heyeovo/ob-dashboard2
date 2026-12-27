@@ -1,5 +1,6 @@
 'use client'
 import CcComposer from './CcComposer'
+import { VOICE_MODEL } from '@/app/lib/voice'
 import { extractXhsUrl } from './CcXhsCard'
 import { requiresImportedSessionHandoff } from './engineRouting'
 import { gptConnectionLabel } from './gptConnectionUi'
@@ -120,6 +121,8 @@ export default function CcChatComposer({ scope }: { scope: CcChatScope }) {
             sessionId={chat.sessionId}
             value={chat.draft}
             onChange={chat.setDraft}
+            nativeVoice={chat.effectiveEngine === 'gpt_subscription' && chat.mode === 'chat' && chat.gptModel === VOICE_MODEL}
+            onVoice={(text, id, accepted) => chat.send(text, undefined, [], accepted, id)}
             onSubmit={(attachments, onGptAccepted) => {
               const prefix = forwardedBlock
                 ? `<转发的消息 来源="${forwardedBlock.title}">\n${forwardedBlock.lines.join('\n---\n')}\n</转发的消息>\n\n`

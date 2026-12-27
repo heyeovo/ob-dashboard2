@@ -28,6 +28,20 @@ const remember = (rpc: NativePending) => {
 
 describe('GPT 工作原生审批', () => {
   beforeEach(() => gateway.mockReset())
+  it.each(['/opt/codex/rg -n hello src | head -30', 'CI=1 npm test && NEXT_TELEMETRY_DISABLED=1 npm run build',
+    "/usr/bin/grep -n 'hello$' src/file.ts | nl -ba"])('常规工具和测试前缀 %s', command => {
+    expect(nativeVerdict(base, cmd(command)).auto).toBe(true)
+  })
+  it('只允许当前工作区的静态新增和修改补丁', () => {
+    const tool = `/native/${root.split('/').pop()}/tmp/arg0-linux/codex-arg0abc/apply_patch`
+    const patch = `${tool} <<'PATCH'\n*** Begin Patch\n*** Add File: src/demo.ts\n+const example = '$'\n*** End Patch\nPATCH`
+    expect(nativeVerdict(base, cmd(patch)).auto).toBe(true)
+    for (const unsafe of [patch.replace('Add', 'Delete'), patch.replace('src/demo.ts', '.env'), patch.replace('src/demo.ts', '/etc/config'),
+      patch.replace('Add', 'Move to'), patch.replace(tool, '/tmp/apply_patch'), patch.replace("'PATCH'", 'PATCH'),
+      patch.replace('+const', 'PATCH\ngit push origin main\n+const'), patch + '\ngit push origin main']) {
+      expect(nativeVerdict(base, cmd(unsafe)).auto).toBe(false)
+    }
+  })
   it.each(['npm run build', 'rg hello src && npm test', 'git push -u origin feat/test',
     "/bin/bash -lc 'cd ../haven && git status'", 'git push origin HEAD:refs/heads/feat/test'])('自动执行 %s', command => {
     expect(nativeVerdict(base, cmd(command)).auto).toBe(true)

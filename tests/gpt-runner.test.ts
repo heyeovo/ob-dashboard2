@@ -8,14 +8,14 @@ import type { CcMessage } from '@/app/cc/types'
 
 const f = vi.hoisted(() => ({ session: vi.fn(), history: vi.fn(), persona: vi.fn(), lookup: vi.fn(),
   patch: vi.fn(), persist: vi.fn(), begin: vi.fn(), schedule: vi.fn(), recall: vi.fn(), rolling: vi.fn(), stream: vi.fn(), control: vi.fn(),
-  attachments: vi.fn(), mcpConfig: vi.fn(), mcpRuntime: vi.fn(), capabilities: vi.fn() }))
+  voice: vi.fn(), attachments: vi.fn(), mcpConfig: vi.fn(), mcpRuntime: vi.fn(), capabilities: vi.fn() }))
 vi.mock('@/app/lib/gptSubscription/modelCapabilities', () => ({ getGptModelCapabilities: f.capabilities }))
 vi.mock('@/app/lib/ccMcp', () => ({ loadMcpConfig: f.mcpConfig, readExistingMcpConfig: f.mcpConfig }))
 vi.mock('@/app/lib/selfhost/mcp', async importOriginal => ({
   mcpConfigDigest: (await importOriginal<typeof import('@/app/lib/selfhost/mcp')>()).mcpConfigDigest,
   createSelfhostMcpRuntime: f.mcpRuntime,
 }))
-vi.mock('@/app/lib/havenAttachments', () => ({ resolveAttachments: f.attachments }))
+vi.mock('@/app/lib/havenAttachments', () => ({ resolveAttachments: f.attachments, fetchAttachmentResponse: f.voice }))
 vi.mock('@/app/lib/havenTurns', () => ({ getConversationSession: f.session, listAllTurns: f.history,
   getTurnByRequestId: f.lookup, patchConversationSessionState: f.patch, recordTurnStrict: f.persist, beginAgentWakeRun: f.begin, getAgentWakeSchedule: f.schedule }))
 vi.mock('@/app/lib/havenPersonas', () => ({ getPersona: f.persona, buildPersonaAppend: () => '人设' }))
@@ -124,6 +124,24 @@ describe('GPT runner', () => {
     expect(JSON.parse(saved.raw).process).toMatchObject([
       { type: 'thinking', text: '检查条件', durationMs: expect.any(Number) }, { type: 'text', text: '答案' },
     ])
+  })
+
+  it('sends native audio only for this turn, not in history, recall, or saved JSON', async () => {
+    const id = 'a'.repeat(32)
+    const body = { ...request(), model: 'gpt-6.3-astra', request_id: `voice-${id}`, text: '【原声消息】' }
+    f.voice.mockResolvedValue(new Response('demo', { headers: { 'Content-Type': 'audio/wav', 'X-Ombre-Attachment-Kind': 'voice' } }))
+    expect(await (await startGptTurn(body, new AbortController().signal)).text()).toContain('event: done')
+    expect(f.voice).toHaveBeenCalledWith(id, body.session_id)
+    expect(f.recall).not.toHaveBeenCalled()
+    expect(f.stream.mock.calls[0][0].input.at(-1).content[1]).toEqual({ type: 'input_audio', audio_url: 'data:audio/wav;base64,ZGVtbw==' })
+    expect(JSON.stringify(f.persist.mock.calls)).not.toContain('data:audio')
+    expect(JSON.stringify(f.control.mock.calls)).not.toContain('data:audio')
+    f.history.mockResolvedValue({ ok: true, turns: [{ round_id: 1, source: 'gpt_subscription', user_text: body.text,
+      request_id: body.request_id, assistant_text: '回答', attachments: [] }] })
+    const followup = { ...body, request_id: 'after-voice', text: '再见', expected_last_round_id: 1 }
+    expect(await (await startGptTurn(followup, new AbortController().signal)).text()).toContain('event: done')
+    expect(JSON.stringify(f.stream.mock.calls[1][0])).not.toContain('input_audio')
+    expect(f.voice).toHaveBeenCalledTimes(1)
   })
 
   it('sends one inline image, binds only the current attachment, and reloads it from history', async () => {

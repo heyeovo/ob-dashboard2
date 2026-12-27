@@ -7,7 +7,7 @@ vi.mock('@/app/lib/havenTurns', () => ({ getConversationSession: f.session, list
 vi.mock('@/app/lib/havenPersonas', () => ({ getPersona: f.persona, buildPersonaAppend: () => 'persona' }))
 vi.mock('@/app/lib/havenRecall', () => ({ recallForPrompt: f.recall }))
 vi.mock('@/app/lib/gptSubscription/tools', () => ({ openGptTools: f.tools }))
-import { startWork, serviceWorkTools } from '@/app/lib/gptWork/server'
+import { startWork, serviceWorkTools, monitorWork, stopWorkMonitor } from '@/app/lib/gptWork/server'
 import { WORK_MCP_TOOLS } from '@/app/lib/gptWork/protocol'
 const input = { session_id: 's', persona_id: 'p', request_id: 'r', text: 'task', model: 'fixture', expected_last_round_id: 0 }
 const setting = { persona_id: 'p', state_version: 1, mode: 'work', local_engine_preference: 'gpt_subscription', recall_mode: '', prompt_module_overrides: {} }
@@ -23,6 +23,18 @@ beforeEach(() => {
   f.execute.mockResolvedValue([{ output: 'SYNTHETIC_RESULT' }])
 })
 describe('work server preparation and MCP continuity', () => {
+  it('retries transient status reads without redispatching work', async () => {
+    vi.useFakeTimers()
+    try {
+      f.gateway.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(Response.json({ ok: true, state: 'saved' }))
+      monitorWork('s', 'r')
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(f.gateway.mock.calls.map(call => call[1].action)).toEqual(['status', 'status'])
+    } finally {
+      stopWorkMonitor('s', 'r')
+      vi.useRealTimers()
+    }
+  })
   it('defaults recall off, preserves native instructions and uses stable tool surface', async () => {
     await startWork(input)
     expect(f.tools.mock.calls[0][3]).toEqual({ background: false, work: true, personaId: 'p' })

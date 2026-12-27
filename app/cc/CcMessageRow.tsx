@@ -1,5 +1,6 @@
 'use client'
 import GptNotice from './GptNotice'
+import { RAW_VOICE } from '@/app/lib/voice'
 import CcGptUsage, { GptUsageTokenButton } from './CcGptUsage'
 
 import CcSentImage from './CcSentImage'
@@ -403,7 +404,8 @@ export default function CcMessageRow({
 
   const canSelect = Boolean(ccMessageVisibleText(message).trim()) && !message.streaming
   const forwardedMessage = isUser ? parseForwardedMessage(message.text) : null
-  const rawUserText = forwardedMessage?.userText ?? message.text
+  const voiceId = isUser && sessionId ? /^voice-([a-f0-9]{32})$/.exec(message.requestId || '')?.[1] : undefined
+  const rawUserText = voiceId ? message.text.replace(/^【语音转文字】/, '') : forwardedMessage?.userText ?? message.text
   const userText = isUser ? rawUserText.replace(/\n\n<xhs_note[\s\S]*<\/xhs_note>$/m, '').trim() : rawUserText
 
   const beginLongPress = (pointerType: string) => {
@@ -573,7 +575,14 @@ export default function CcMessageRow({
             ) : null}
             {userText ? (
               <div className="cc-bubble-user">
-                {highlightSearchText(userText, searchQuery, searchActive)}
+                {voiceId ? <>
+                  <audio controls preload="none" aria-label="播放语音" className="h-10 w-56 max-w-full" onClick={event => event.stopPropagation()}
+                    src={`/api/cc-attachments/${voiceId}?session_id=${encodeURIComponent(sessionId)}`} />
+                  {userText === RAW_VOICE ? <span className="text-xs">原声 · 未转写</span> : <details open className="mt-2" onClick={event => event.stopPropagation()}>
+                    <summary className="cursor-pointer text-xs text-[var(--color-text-secondary)]">转写文字</summary>
+                    {highlightSearchText(userText, searchQuery, searchActive)}
+                  </details>}
+                </> : highlightSearchText(userText, searchQuery, searchActive)}
               </div>
             ) : null}
           </div>

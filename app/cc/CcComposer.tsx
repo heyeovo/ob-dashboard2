@@ -1,5 +1,6 @@
 'use client'
 import BodyPortal from '@/app/components/BodyPortal'
+import CcVoice from './CcVoice'
 import { useEffect, useRef, useState } from 'react'
 import type { ClipboardEvent, DragEvent, KeyboardEvent } from 'react'
 import { isSupportedDocument, parseDocument } from '@/app/lib/attachments/documentParser'
@@ -68,6 +69,8 @@ function LayersIcon() {
 }
 
 type Props = {
+  nativeVoice: boolean
+  onVoice: (text: string, id: string, accepted: () => void) => Promise<void>
   sessionId: string
   value: string
   onChange: (v: string) => void
@@ -90,6 +93,8 @@ type Props = {
 }
 
 export default function CcComposer({
+  nativeVoice,
+  onVoice,
   sessionId,
   value,
   onChange,
@@ -410,9 +415,12 @@ export default function CcComposer({
         </div></BodyPortal>
       ) : null}
 
-      <div className="flex items-end gap-2">
+      <div className="flex items-end gap-2 has-[[data-voice-panel]]:[&>button]:hidden has-[[data-voice-panel]]:[&>textarea]:hidden">
         <button type="button" aria-label="添加" aria-expanded={menuOpen} disabled={disabled || sending || uploading} onClick={() => { setMenuView('main'); setMenuOpen(true) }} className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xl text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-secondary)] disabled:opacity-40">+</button>
-        <textarea ref={ref} rows={1} value={value} onChange={event => onChange(event.target.value)} onKeyDown={handleKeyDown} onPaste={handlePaste} disabled={disabled} placeholder={placeholder || '写点什么……'} className="flex-1 border-0 bg-transparent px-1 py-1 text-sm text-[var(--color-text-primary)] disabled:opacity-60" />
+        <textarea ref={ref} rows={1} value={value} onChange={event => onChange(event.target.value)} onKeyDown={handleKeyDown} onPaste={handlePaste} disabled={disabled} placeholder={placeholder || '写点什么……'} className="min-w-0 flex-1 border-0 bg-transparent px-1 py-1 text-sm text-[var(--color-text-primary)] disabled:opacity-60" />
+        <CcVoice nativeVoice={nativeVoice} sessionId={sessionId} disabled={!!disabled || sending || uploading || !sessionId}
+          canSend={!value.trim() && !attachments.length && !forwardedBlock} onVoice={onVoice}
+          onText={text => onChange(value + text)} />
         <button type="button" onClick={sending ? onStop : submit} disabled={disabled || uploading || (!sending && !hasContent)} aria-label={sending ? '停止生成' : uploading ? '附件上传中' : '发送'} className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-sm transition-colors ${sending ? 'bg-[var(--color-surface-tertiary)] text-[var(--color-text-secondary)] hover:bg-[var(--color-border)]' : hasContent && !uploading ? 'bg-[var(--color-primary)] text-[var(--color-on-primary)] hover:bg-[var(--color-primary-hover)]' : 'bg-[var(--color-surface-tertiary)] text-[var(--color-text-disabled)]'}`}>{sending ? '■' : '↑'}</button>
       </div>
     </div>

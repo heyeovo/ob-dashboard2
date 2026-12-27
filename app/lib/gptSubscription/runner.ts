@@ -19,11 +19,12 @@ import { createTurnBroadcast, finishTurn, publishTurn, turnStream, type TurnBroa
 import { drainRejection, trackDrainWork } from '../serverDrain'
 import { buildGptContext } from './context'
 import { getGptModelCapabilities } from './modelCapabilities'
-import { resolveAttachments } from '../havenAttachments'
+import { fetchAttachmentResponse, resolveAttachments } from '../havenAttachments'
+import { RAW_VOICE, VOICE_MODEL, WAV_LIMIT } from '../voice'
 import { attachSend, detachSend, type CcSend } from '../ccChannel'
 import { buildGptAudit, gptModelBodyHash } from './audit'
 import { GPT_TOOL_STEPS, openGptTools } from './tools'
-import { checkGptInputSize, GPT_REQUEST_BYTES, controlGptRequest, GptTransportError, streamGpt, type GptModelInput } from './transport'
+import { checkGptInputSize, GPT_REQUEST_BYTES, controlGptRequest, GptTransportError, streamGpt, voiceContent, type GptModelInput } from './transport'
 import { GPT_ENGINE, gptError, type GptDone, type GptError, type GptEventMap, type GptRequest, type GptUsage } from './contract'
 
 export const GPT_TURN_TIMEOUT_MS = 9 * 60_000
@@ -186,11 +187,27 @@ async function resolveGptImages(request: GptRequest, history: HavenTurn[], signa
   return images
 }
 
+async function resolveNativeVoice(request: GptRequest, model: string) {
+  const voiceId = /^voice-([0-9a-f]{32})$/.exec(request.request_id)?.[1]
+  if (!voiceId || request.text !== RAW_VOICE) return
+  if (model !== VOICE_MODEL || request.attachment_ids?.length) {
+    throw gptError(request.request_id, 'attachment_invalid', '直发原声只支持 Astra 6.3 闲聊窗，不可混发图片')
+  }
+  const response = await fetchAttachmentResponse(voiceId, request.session_id)
+  if (!response.ok || response.headers.get('x-ombre-attachment-kind') !== 'voice' || response.headers.get('content-type') !== 'audio/wav') {
+    throw gptError(request.request_id, 'attachment_unavailable', '原声不可用，本轮未发送')
+  }
+  const bytes = await response.arrayBuffer()
+  if (!bytes.byteLength || bytes.byteLength > WAV_LIMIT) throw gptError(request.request_id, 'attachment_invalid', '录音长度无效')
+  return bytes
+}
+
 async function generate(job: Job, prepared: {
   session: NonNullable<Awaited<ReturnType<typeof getConversationSession>>['session']>
   persona: NonNullable<Awaited<ReturnType<typeof getPersona>>['persona']>
   history: HavenTurn[]; exclusions: string[]; rollingAppend: string; model: string
   images?: Parameters<typeof buildGptContext>[0]['images']
+  voice?: ArrayBuffer
 }) {
   const request = job.request
   let text = ''
@@ -328,7 +345,7 @@ async function generate(job: Job, prepared: {
   const signal = job.abort.signal
   attachSend(request.session_id, forwardPermission)
   try {
-    const recall = !job.wake && request.text.trim() && resolveRecallEnabled(request.recall, prepared.session.recall_mode, 'chat')
+    const recall = !job.wake && !prepared.voice && request.text.trim() && resolveRecallEnabled(request.recall, prepared.session.recall_mode, 'chat')
       ? await recallForPrompt(request.text, { sessionId: request.session_id, excludeIds: prepared.exclusions,
         maxChars: 80_000, signal: job.abort.signal }) : null
     const recalledText = recall?.ok ? recall.additionalContext : ''
@@ -385,7 +402,14 @@ async function generate(job: Job, prepared: {
     let modelInput: GptModelInput = { model: prepared.model, instructions: assembled.instructions, input: assembled.input,
       ...(summary || effort ? { reasoning: { ...(effort ? { effort } : {}), ...(summary ? { summary: 'auto' as const } : {}) } } : {}),
       ...(namespaces.length ? { tools: namespaces, include: ['reasoning.encrypted_content'] } : {}) }
-    if (prepared.images?.size) checkGptInputSize({ ...modelInput, request_id: request.request_id })
+    if (prepared.voice) {
+      const current = assembled.input.at(-1)
+      if (current?.role !== 'user' || typeof current.content !== 'string') {
+        throw new GptTransportError('attachment_invalid', '原声必须附在当前用户消息上')
+      }
+      current.content = voiceContent(current.content, prepared.voice)
+    }
+    if (prepared.images?.size || prepared.voice) checkGptInputSize({ ...modelInput, request_id: request.request_id })
     const audit = await controlGptRequest({ action: 'prepare', request_id: request.request_id,
       session_id: request.session_id, owner: job.owner, snapshot: buildGptAudit(prepared.model, assembled, modelInput) })
     if (!audit.ok) throw new GptTransportError(audit.code || 'audit_persistence_failed', '发送前审计记录未保存，本轮尚未发送', true)
@@ -579,6 +603,7 @@ export async function startGptTurn(request: GptRequest, signal: AbortSignal): Pr
       throw gptError(request.request_id, 'attachment_already_sent', '该图片已发送过，请重新选图')
     }
     const images = await resolveGptImages(request, rolling.history, job.abort.signal)
+    const voice = await resolveNativeVoice(request, model)
     job.abort.signal.throwIfAborted()
     const claim = await controlGptRequest({ action: 'claim', request_id: request.request_id, session_id: request.session_id,
       fingerprint, owner: job.owner, user_activity: true })
@@ -589,7 +614,7 @@ export async function startGptTurn(request: GptRequest, signal: AbortSignal): Pr
     send(job, 'init', { engine: GPT_ENGINE, model, session_id: request.session_id, request_id: request.request_id })
     handedOff = true
     void generate(job, { session, persona: persona.persona, history: rolling.history, rollingAppend: rolling.content,
-      exclusions: [...new Set([...sessionResult.bucketExclusionIds, ...rolling.pinnedBucketIds])], model, images })
+      exclusions: [...new Set([...sessionResult.bucketExclusionIds, ...rolling.pinnedBucketIds])], model, images, voice })
       .catch(() => send(job, 'error', { ...gptError(request.request_id, 'persistence_unknown', '无法确认保存结果，请用同一发送标识核对', 'persistence', true), persistence_unknown: true }))
       .finally(async () => { clearTimeout(timer); await finish(job) })
     return turnStream(turn, signal)

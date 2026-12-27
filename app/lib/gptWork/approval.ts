@@ -29,7 +29,29 @@ function reusable(status: ApprovalStatus, identity: string[], label: string, rea
 
 const routine = new Set(('git ls pwd cd cat head tail less wc rg grep egrep fgrep ag find fd sed sort uniq cut tr diff cmp ' +
   'echo printf test true false stat file du df date which uname whoami mkdir touch cp mv rm rmdir tee chmod ' +
-  'npm npx pnpm yarn bun node deno python python3 pip pip3 uv pytest make go cargo rustc tsc eslint vitest').split(' '))
+  'npm npx pnpm yarn bun node deno python python3 pip pip3 uv pytest make go cargo rustc tsc eslint vitest ' +
+  'nl realpath readlink dirname basename tree jq paste fold column strings od xxd md5sum sha256sum free nproc sleep').split(' '))
+
+function patchVerdict(root: string, cwd: string, command: string): Verdict | undefined {
+  const lines = command.trim().split('\n')
+  const header = /^(\S+)\s+<<\s*'([A-Za-z_]\w*)'$/.exec(lines[0])
+  if (!header || path.basename(header[1]) !== 'apply_patch') return
+  const [, tool, marker] = header
+  const prefix = `/native/${path.basename(root)}/tmp/arg0-linux/`
+  const review = ask('需要核对补丁工具、修改范围或删除操作')
+  if (tool !== 'apply_patch' && !(tool.startsWith(prefix) && /^codex-arg0[\w-]+\/apply_patch$/.test(tool.slice(prefix.length)))) return review
+  if (/[\r\x00]/.test(command) || lines.indexOf(marker) !== lines.length - 1 || lines[1] !== '*** Begin Patch' || lines.at(-2) !== '*** End Patch') return review
+  let files = 0
+  for (const line of lines.slice(2, -2)) {
+    if (!line.trimStart().startsWith('***') || line === '*** End of File') continue
+    const file = /^\*\*\* (?:Add|Update) File: (.+)$/.exec(line)?.[1].trim()
+    if (!file || file.includes('\\') || file.split('/').includes('..')) return review
+    const target = path.resolve(cwd, file)
+    if (!inside(root, target) || sensitive(target) || [root, root + '/haven', root + '/dashboard'].includes(target)) return review
+    files++
+  }
+  return files ? allow : review
+}
 
 // CC 的词法护栏只检查裸命令。先拆开 Codex 常见的 /bin/bash -lc '…'，
 // 其他嵌套执行、动态命令和提权请求只允许单次审批。
@@ -40,7 +62,9 @@ function commandVerdict(status: ApprovalStatus, root: string, cwd: string, origi
       /^(?:ba|z)?sh$/.test(path.basename(outer[0].words[0])) && /^-l?c$/.test(outer[0].words[1])) {
     command = outer[0].words[2]
   }
-  if (!command.trim() || /[\x00`$]|<<|<\s*[^&]/.test(command)) return ask('需要核对动态命令或输入来源')
+  const patch = patchVerdict(root, cwd, command)
+  if (patch) return patch
+  if (!command.trim() || /[\x00`]|\$(?!['"\s]|$)|(?:^|[\s;|&])\$['"]|<<|<\s*[^&]/.test(command)) return ask('需要核对动态命令或输入来源')
   const projects = ['dashboard', 'haven'].map(dir => path.join(root, dir))
   const result = classifyBash(command, { cwd, background: false, writeDirs: [root, ...projects],
     mainCheckouts: projects, worktreeRoot: root })
@@ -50,7 +74,9 @@ function commandVerdict(status: ApprovalStatus, root: string, cwd: string, origi
   const segments = splitCommand(command)
   if (!segments.length) return ask('无法核对命令')
   for (const { words, redirects } of segments) {
-    const [bin, ...args] = words
+    let start = 0
+    while (/^(?:CI|NODE_ENV|NEXT_TELEMETRY_DISABLED|PYTHONDONTWRITEBYTECODE|PYTHONUNBUFFERED|NO_COLOR|TZ)=[\w./+-]+$/.test(words[start])) start++
+    const [bin, ...args] = words.slice(start)
     const name = path.basename(bin || '')
     if (['npm', 'pnpm', 'yarn', 'bun', 'cargo', 'make', 'npx'].includes(name) &&
         args.some(a => /^(?:publish|unpublish|deploy|release)(?::|$)/.test(a))) return ask('需要核对发布操作')
@@ -83,7 +109,7 @@ function commandVerdict(status: ApprovalStatus, root: string, cwd: string, origi
         return ask('需要核对推送目标和参数')
       }
     }
-    if (!routine.has(name) || bin.includes('/')) unknown = name
+    if (!routine.has(name) || (bin.includes('/') && bin !== '/opt/codex/rg' && bin !== `/usr/bin/${name}` && bin !== `/bin/${name}`)) unknown = name
   }
   if (!unknown) return allow
   if (segments.length !== 1 || !/^[\w.-]+$/.test(unknown)) return ask('需要核对组合命令')

@@ -2107,14 +2107,14 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
   }, [pick.kind, refreshPending, refreshProUsage, refreshSessions])
 
   const send = useCallback(
-    async (rawText: string, retry?: RetryTurn, selectedAttachments: CcAttachment[] = [], onGptAccepted?: () => void) => {
+    async (rawText: string, retry?: RetryTurn, selectedAttachments: CcAttachment[] = [], onGptAccepted?: () => void, voiceId?: string) => {
       if (engineSaving || gptModelSaving || historyLoading) return
       if (effectiveEngine === 'gpt_subscription' && !retry) {
         if (!gptReady) {
           setError(`${gptConnectionLabel(gptAccount.connection, gptAccount.loading)}。请打开本窗设置，检查授权并保存当前账号可用的模型。`)
           return
         }
-        await gpt.send(rawText, selectedAttachments, undefined, onGptAccepted)
+        await gpt.send(rawText, selectedAttachments, undefined, onGptAccepted, voiceId)
         return
       }
       const text = rawText.trim()
@@ -2122,7 +2122,7 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
       if ((!text && attachmentIds.length === 0) || sending || !sessionId
         || messagesRef.current.some(message => message.deliveryState === 'detached' && message.requestId !== retry?.requestId)) return
 
-      const requestId = retry?.requestId || newTurnRequestId()
+      const requestId = retry?.requestId || newTurnRequestId(voiceId)
       const expectedLastRoundId = retry?.expectedLastRoundId ?? lastRoundIdRef.current
       const turnEngine = retry?.engine || effectiveEngine
       const turnPick = { ...pick }
@@ -2159,6 +2159,7 @@ export function useCcChat(personaId = '', isRemote: boolean | null = false) {
         setMessages(prev => [...prev, userMsg, assistantMsg])
       }
       setDraft('')
+      if (voiceId) onGptAccepted?.()
       setSending(true)
       setError('')
       activeTurnRef.current = { assistantId, engine: turnEngine }

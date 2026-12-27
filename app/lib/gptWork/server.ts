@@ -82,8 +82,18 @@ export function monitorWork(session: string, request: string) {
   monitors.set(key, abort)
   void (async () => {
     try {
+      let failures = 0
       while (!abort.signal.aborted) {
-        const status = await workControl({ action: 'status', session_id: session, request_id: request })
+        let status
+        try {
+          status = await workControl({ action: 'status', session_id: session, request_id: request })
+          failures = 0
+        } catch (error) {
+          if (++failures > 4) throw error
+          await new Promise(resolve => setTimeout(resolve, 1000 * 2 ** (failures - 1)))
+          continue
+        }
+        if (abort.signal.aborted) break
         if (['saved', 'revoked', 'missing', 'unknown'].includes(status.state)) break
         serviceWorkTools(session, request, status.pending || [], abort.signal)
         await serviceNativeApprovals(session, request, status, abort.signal)

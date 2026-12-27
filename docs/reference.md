@@ -18,6 +18,8 @@ production 必须配置以下六项：
 | `DEVICE_EVENTS_TOKEN` | 可选，快捷指令写入手机事件的独立 Bearer；未配置时公开写入口返回 503，仅服务端环境变量保存 |
 | `DRAIN_TIMEOUT_MS` | 可选，部署排空等待上限，默认 `570000`（570 秒）；必须小于 Coolify Stop grace period，另留最多 20 秒优雅停止和退出余量（当前 grace 600 秒）。容器和本地生产 start 在导入 Next 前设置 `NEXT_MANUAL_SIG_HANDLE=true`，dev 不变 |
 
+录音转写复用 Haven 的 GPT 订阅及 `gpt-6.3-astra`，不使用额外 API Key。转写单独消耗一次订阅请求，不附带窗口上下文或工具。
+
 本机 `npm run dev` 继续兼容旧 `OMBRE_BASE_URL` / `NEXT_PUBLIC_OMBRE_*`。
 本机 `npm run dev:iphone` 从 `.env.local` 读取登录口令及 Haven 凭据，启动脚本仅在该进程设置 VPS HTTPS `HAVEN_GATEWAY_URL` 与 `DASHBOARD_PREVIEW_READ_ONLY=1`；`proxy.ts` 拦截预览中的非读取请求（登录、退出除外）。LAN 地址自动选择，也可作为脚本参数指定；VPS 公网入口变化时用 `DASHBOARD_PREVIEW_HAVEN_URL` 覆盖。该预览连接正式数据，只用于读取和 UI 验收。
 
@@ -27,6 +29,7 @@ production 必须配置以下六项：
 |-----------|------|
 | `app/page.tsx` | 主页：Day 计数与纪念日、协作者状态、日记、本周日历、照顾 / 待办入口；时间线 / 记忆格在 `app/memory/` |
 | `app/login/` | 登录页（dashboard 密码，签发会话 Cookie） |
+| `app/api/cc-voice/` | POST 浏览器转换的单声道 16 kHz PCM16 WAV，最长 120 秒，需 `X-CC-Voice: 1`。无 session 时仅通过 SIWC 转写，带 `session_id` 时仅存为 Haven voice 附件；回放走 `cc-attachments/[id]`，支持单段 Range。 |
 | `app/care/` | 照顾备忘（reminders）与待办两个 Tab，从主页进入 |
 | `app/bucket/[id]/` | 单个记忆桶的独立详情页（深链接用；日常查看走 `BucketDetailDrawer`） |
 | `app/graph/` | 关系图谱：桶之间关联边的力导向图 |
@@ -128,6 +131,8 @@ production 必须配置以下六项：
 
 ### GPT 订阅聊天
 
+语音：HTTPS 下点按录音，试听在浏览器内存中处理。转文字只追加到草稿；语音＋文字发送带「【语音转文字】」前缀的转写。仅 `gpt-6.3-astra` GPT 闲聊可直发原声：不转写，当前轮及本轮工具续接通过 SIWC 发送 `input_audio`，后续历史仅保留「【原声消息】」占位，不能检索录音内容。两种语音消息均通过 `voice-<附件 ID>` 关联 Haven 回放，重试沿用原 ID，审计只记录摘要和字节数。清理契约见 Haven REST API。
+
 前台手聊在模型目录提供推理力度且所选或默认力度不为 none 时附加 reasoning.summary=auto，保留原 effort 选择。后台唤醒沿用原请求。仅把 Haven 的 thinking 摘要增量送入 CC 的过程时间线，沿用当前轮展开、历史折叠的规则。按每次模型请求到首段正文或该次流结束估算时长，含传输等待，不含工具执行。无摘要不显示。每轮最多接收 128 KiB 摘要，随 raw_json.process 保存和回放，记录过大时优先保留工具与正文。摘要不拼入 assistant_text 或后续轮次提示词，同轮工具续接沿用上游原生输出项。
 
 首字准备（2026-12-20）：前台和唤醒在同一轮内复用已读取的完整历史，按日滚动仍按原规则过滤、排序，绝不跨轮复用。前台 GPT 按配置顺序分组，每组最多同时连接 4 个 MCP 服务并发现工具，输出顺序、权限检查、实际调用和关闭流程保持原样。模型能力请求使用内部 `models?purpose=chat`，允许 Haven 按认证版本短暂复用模型目录；设置页手动刷新仍查上游。
@@ -209,6 +214,8 @@ GPT 上下文审计复用 `GET /api/cc-context-audit?session_id=…` 与现有�
 GPT 模型目录透传有效的 `contextWindow/maxOutputTokens/reasoningEfforts/defaultReasoningEffort`；不根据模型名推断容量或力度。窗口和顶部快捷入口可保存 GPT 力度至 Haven JSON 设置，普通发送、后台请求及换窗沿用所选力度，真正发送 `reasoning.effort`，上游未提供支持项时只保留默认选择。会话信息使用真实占用优先、缺失才显示估算，模型切换后等待新调用确认，不借用旧模型占比。
 
 ### GPT 独立工作窗口
+
+工作窗服务端自动处理常规命令（含系统工具绝对路径、常用测试环境前缀）和当前工作区静态新增/更新补丁；敏感路径、删除、动态脚本、额外权限和受保护推送仍需核对。后台状态查询短暂失败按 1/2/4/8 秒退避，不重发任务。Haven 保存后按 Bark 总开关发送完成或异常提醒，主动停止除外。
 
 在「新对话」选择 GPT 和工作即可直接创建 WORK，所选固定背景与自动召回开关相互独立。「换窗」只新建 CHAT，原窗口保持原模式。带旧聊天记录的窗口不能转为 GPT 工作窗口。顶栏按当前模式显示 CHAT 或 WORK，模型和力度快捷菜单在两种模式都可用。
 

@@ -7,7 +7,7 @@ export type HavenAttachment = {
   turn_id: number | null
   round_id: number | null
   filename: string
-  kind?: 'image' | 'file'
+  kind?: 'image' | 'file' | 'voice'
   mime_type: string
   byte_size: number
   sha256: string
@@ -44,7 +44,7 @@ export async function uploadAttachment(input: {
   filename: string
   bytes: ArrayBuffer
   mimeType: string
-  kind?: 'image' | 'file'
+  kind?: 'image' | 'file' | 'voice'
   textContent?: string
   textTruncated?: boolean
   /** assistant = 言之 send_image 发的图：不挂 turn，Haven 不按暂存清理。 */
@@ -54,11 +54,11 @@ export async function uploadAttachment(input: {
   if (input.origin === 'assistant') params.set('origin', 'assistant')
   try {
     const { baseUrl, token } = getHavenGatewayConnection()
-    const isFile = input.kind === 'file'
+    const isFile = input.kind === 'file' || input.kind === 'voice'
     const body = isFile ? new FormData() : input.bytes
     if (body instanceof FormData) {
       body.set('session_id', input.sessionId)
-      body.set('kind', 'file')
+      body.set('kind', input.kind || 'file')
       body.set('text_content', input.textContent || '')
       body.set('text_truncated', input.textTruncated ? '1' : '0')
       body.set('file', new Blob([input.bytes], { type: input.mimeType }), input.filename)

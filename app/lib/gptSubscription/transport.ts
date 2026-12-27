@@ -9,8 +9,12 @@ export class GptTransportError extends Error {
 }
 export type GptImageContent = [{ type: 'input_text'; text: string },
   ...{ type: 'input_image'; image_url: string; detail: 'auto' }[]]
+export type GptVoiceContent = [{ type: 'input_text'; text: string }, { type: 'input_audio'; audio_url: string }]
+export function voiceContent(text: string, bytes: ArrayBuffer): GptVoiceContent {
+  return [{ type: 'input_text', text }, { type: 'input_audio', audio_url: `data:audio/wav;base64,${Buffer.from(bytes).toString('base64')}` }]
+}
 export type GptInput = { role: 'assistant' | 'developer'; content: string }
-  | { role: 'user'; content: string | GptImageContent }
+  | { role: 'user'; content: string | GptImageContent | GptVoiceContent }
 export type GptToolItem = Record<string, unknown> & { type: string }
 export type GptToolNamespace = {
   type: 'namespace'; name: string; description: string
@@ -65,14 +69,15 @@ export const GPT_REQUEST_BYTES = 64 * 1024 * 1024
 
 export function checkGptInputSize(input: GptModelInput & { request_id: string; step?: number }) {
   const bytes = Buffer.byteLength(JSON.stringify(input))
-  let imageBytes = 0
+  let mediaBytes = 0
   for (const message of input.input) {
     if (!('role' in message) || message.role !== 'user' || !Array.isArray(message.content)) continue
     for (const part of message.content) {
-      if (part.type === 'input_image') imageBytes += Buffer.byteLength(part.image_url)
+      if (part.type === 'input_image') mediaBytes += Buffer.byteLength(part.image_url)
+      if (part.type === 'input_audio') mediaBytes += Buffer.byteLength(part.audio_url)
     }
   }
-  if (bytes - imageBytes >= 4 * 1024 * 1024 - 1024 || input.input.length > 2000) {
+  if (bytes - mediaBytes >= 4 * 1024 * 1024 - 1024 || input.input.length > 2000) {
     throw new GptTransportError('context_too_large', '上下文过长，请减少带入的日期或记忆')
   }
   if (bytes >= GPT_REQUEST_BYTES - 1024) {

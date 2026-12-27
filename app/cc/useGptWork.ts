@@ -90,7 +90,7 @@ export function useGptWork(options: Options) {
       }
     } finally { if (polling.current === poll) polling.current = null }
   }, [visible, settled])
-  const send = useCallback(async (text: string, attachments: CcAttachment[], original?: GptRequest) => {
+  const send = useCallback(async (text: string, attachments: CcAttachment[], original?: GptRequest, onAccepted?: () => void, voiceId?: string) => {
     const o = current.current
     if (!visible(o) || !o.sessionId) return
     if (original) { await tick(original.request_id); return }
@@ -102,11 +102,12 @@ export function useGptWork(options: Options) {
       o.setError('请先核对上一项工作的执行与保存状态。'); return
     }
     if (polling.current?.session === o.sessionId) polling.current = null
-    const id = newTurnRequestId()
+    const id = newTurnRequestId(voiceId)
     const turn = { request: id, posting: true }
     active.current.set(o.sessionId, turn)
     o.setMessages(messages => ensureGptMessages(messages, { request_id: id, text }, Date.now()))
     o.setSending(true); o.setDraft(''); o.setError('')
+    onAccepted?.()
     try {
       const response = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ session_id: o.sessionId, persona_id: o.personaId, request_id: id, text,
