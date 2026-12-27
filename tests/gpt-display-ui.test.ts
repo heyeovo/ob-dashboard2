@@ -22,6 +22,18 @@ function render(overrides: Partial<CcMessage> = {}) {
     isCurrentTurn: true, onCopy: () => {}, onRetryPersistence: () => {} }))
 }
 describe('GPT reuses message display positions and preferences', () => {
+  it('keeps interruption details inside one inline notice, including old rounds', () => {
+    const failure = { interrupted: true, gptOutcome: 'failed' as const, deliveryState: 'saved' as const }
+    const note = '回复中断；已有内容已保存到 Haven'
+    const html = render({ ...failure, deliveryNote: '工作连接握手失败。 ' + note })
+    expect(html.match(/工作连接握手失败/g)).toHaveLength(1)
+    expect(html).toContain('role="status"')
+    expect(html).toContain('部分回复已保存')
+    expect(html).not.toContain(note)
+    expect(render({ ...failure, deliveryNote: note })).toContain('没有收到具体错误原因')
+    expect(render({ ...failure, gptOutcome: 'cancelled' })).not.toContain('GPT 回复中断')
+    expect(render({ deliveryState: 'detached', deliveryNote: '后台仍在执行' })).toContain('后台仍在执行')
+  })
   it('shows one quota notice with only confirmed save details', () => {
     const failure = { interrupted: true, gptQuotaExceeded: true, gptOutcome: 'failed' as const,
       deliveryState: 'saved' as const, deliveryNote: 'A ChatGPT sharing limit has been reached.' }
