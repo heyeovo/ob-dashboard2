@@ -218,8 +218,10 @@ export default function CcMessageRow({
   const persona = personaProp || FALLBACK_PERSONA
   const shownModel = modelLabel(message.model || '')
   const gpt = message.engine === 'gpt_subscription'
-  const notice = gpt && !isUser && !message.streaming && message.gptOutcome !== 'cancelled'
-    && (message.gptOutcome === 'failed' || message.deliveryState === 'not_saved' || message.deliveryState === 'persistence_unknown' || message.deliveryState === 'detached' || message.interrupted)
+  // Both GPT modes start detached before the first response. Only explicit failures get a card.
+  const notice = gpt && !isUser && !message.streaming && (message.gptOutcome === 'failed'
+    || (!message.gptOutcome && (message.deliveryState === 'not_saved'
+      || (message.deliveryState === 'persistence_unknown' && (message.interrupted || message.gptQuotaExceeded)))))
   const usage = gpt ? null : message.usage || null
   const { showRuntimeInfo, showTokenInfo } = useChatDisplayPreferences()
   const [menuOpen, setMenuOpen] = useState(false)
@@ -867,7 +869,7 @@ export default function CcMessageRow({
         ) : null}
 
         {/* 行内操作和时间 */}
-        {(!message.streaming && (message.text || (gpt && (message.gptUsage || message.gptElapsedMs != null)))) || message.recall?.injected || message.deliveryState === 'detached' || message.deliveryState === 'persistence_unknown' ? (
+        {(!message.streaming && (message.text || (gpt && (message.gptUsage || message.gptElapsedMs != null)))) || message.recall?.injected || (message.deliveryState === 'detached' && (!gpt || message.deliveryNote)) || message.deliveryState === 'persistence_unknown' ? (
           <div className="cc-row-actions flex items-center gap-3 pt-0.5 text-meta text-[var(--color-text-tertiary)]">
             {!message.streaming && message.text ? <>
             <button

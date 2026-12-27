@@ -2,6 +2,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import GptNotice from '@/app/cc/GptNotice'
+import { ensureGptMessages } from '@/app/cc/gptChatUi'
 import CcMessageRow from '@/app/cc/CcMessageRow'
 import CcGptUsage, { GptUsageTokenButton } from '@/app/cc/CcGptUsage'
 import { gptTotalTokens, normalizeGptContext } from '@/app/cc/gptPresentation'
@@ -22,6 +23,19 @@ function render(overrides: Partial<CcMessage> = {}) {
     isCurrentTurn: true, onCopy: () => {}, onRetryPersistence: () => {} }))
 }
 describe('GPT reuses message display positions and preferences', () => {
+  it('keeps initial chat and work placeholders, normal replies and progress checks free of error cards', () => {
+    const pending = ensureGptMessages([], { request_id: 'new', text: 'hello' }, 1)[1]
+    const initial = render({ ...pending, gptUsage: null })
+    expect(initial).not.toMatch(/role="status"|正在核对回复进度|没有收到具体错误原因|Token 未取得/)
+    for (const message of [
+      { deliveryState: 'generating', streaming: true },
+      { deliveryState: 'detached', deliveryNote: '后台仍在执行' },
+      { deliveryState: 'persistence_unknown', deliveryNote: '正在核对保存状态' },
+      { deliveryState: 'saved', gptOutcome: 'completed' },
+      { deliveryState: 'saved', gptOutcome: 'cancelled', interrupted: true },
+    ] as const) expect(render(message)).not.toContain('role="status"')
+    expect(render({ deliveryState: 'not_saved', interrupted: true, deliveryNote: '请求失败' })).toContain('role="status"')
+  })
   it('keeps interruption details inside one inline notice, including old rounds', () => {
     const failure = { interrupted: true, gptOutcome: 'failed' as const, deliveryState: 'saved' as const }
     const note = '回复中断；已有内容已保存到 Haven'

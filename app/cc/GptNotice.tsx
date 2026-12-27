@@ -8,7 +8,6 @@ export default function GptNotice(props: Props) {
   const quota = wake ? props.wake === 'quota' : props.reply.gptQuotaExceeded
   const state = wake ? undefined : props.reply.deliveryState
   const title = wake ? '上次主动唤醒未完成' : quota ? 'ChatGPT 共享额度已用完'
-    : state === 'detached' ? '正在核对回复进度'
     : state === 'persistence_unknown' ? '保存状态待确认' : 'GPT 回复中断'
   const reason = wake ? '' : props.reply.deliveryNote?.replace(/回复中断；已有内容已保存到 Haven$/, '').trim()
   const detail = wake
