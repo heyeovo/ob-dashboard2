@@ -13,7 +13,7 @@ export type WorkEvent = {
   [key: string]: unknown
 }
 export type WorkInput = { session_id: string; persona_id: string; request_id: string; text: string; model: string;
-  effort?: string; expected_last_round_id: number }
+  effort?: string; attachment_ids?: string[]; expected_last_round_id: number }
 export function workApproval(session: string, request: string, approval: {
   message?: WorkEvent['message']; expires_at: number; item?: Record<string, unknown>
 }): CcPermRequest | null {
@@ -37,13 +37,16 @@ export function workApproval(session: string, request: string, approval: {
 export function parseWorkInput(value: unknown): WorkInput {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('工作请求无效')
   const b = value as Record<string, unknown>
-  const allowed = ['session_id', 'persona_id', 'request_id', 'text', 'model', 'effort', 'expected_last_round_id']
-  if (Object.keys(b).some(key => !allowed.includes(key))) throw new Error('工作窗口首版只接受文字指令')
+  const allowed = ['session_id', 'persona_id', 'request_id', 'text', 'model', 'effort', 'expected_last_round_id', 'attachment_ids']
+  if (Object.keys(b).some(key => !allowed.includes(key))) throw new Error('工作请求包含不支持的字段')
+  const ids = b.attachment_ids === undefined ? [] : b.attachment_ids
+  if (!Array.isArray(ids) || ids.length > 4 || new Set(ids).size !== ids.length
+    || ids.some(id => typeof id !== 'string' || !/^[a-f0-9]{32}$/.test(id))) throw new Error('请重新选择附件，每轮最多四个')
   for (const key of ['session_id', 'persona_id', 'model']) {
     if (typeof b[key] !== 'string' || !b[key].trim() || b[key].length > 200) throw new Error('请保存窗口及模型设置')
   }
   if (typeof b.request_id !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(b.request_id)) throw new Error('请求标识无效')
-  if (typeof b.text !== 'string' || !b.text.trim() || b.text.length > 100000) throw new Error('请输入工作指令（最多十万字）')
+  if (typeof b.text !== 'string' || (!b.text.trim() && !ids.length) || b.text.length > 100000) throw new Error('请输入工作指令（最多十万字）')
   if (!Number.isSafeInteger(b.expected_last_round_id) || Number(b.expected_last_round_id) < 0) throw new Error('历史轮次无效')
   if (b.effort !== undefined && (typeof b.effort !== 'string' || !['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(b.effort))) throw new Error('力度无效')
   return b as WorkInput

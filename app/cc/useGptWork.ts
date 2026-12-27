@@ -6,7 +6,7 @@ import { ensureGptMessages } from './gptChatUi'
 import { newTurnRequestId } from './engineRouting'
 import { applyWorkEvents } from '../lib/gptWork/projection'
 import type { WorkEvent } from '../lib/gptWork/protocol'
-import { turnsToMessages, type HavenTurnRow } from './ccHistory'
+import { turnAttachments, turnsToMessages, type HavenTurnRow } from './ccHistory'
 import { mergeTurnMessages } from './turnRecovery'
 
 type Options = Parameters<typeof useGptChat>[0]
@@ -18,7 +18,7 @@ function hasSavedTurn(messages: CcMessage[], request: string) {
 export function useGptWork(options: Options) {
   const current = useRef(options); current.current = options
   // A slow status read must never consume a send. Only admission locks a window.
-  const active = useRef(new Map<string, { request: string; posting: boolean }>())
+  const active = useRef(new Map<string, { request: string; posting: boolean; accept?: () => void }>())
   const polling = useRef<{ session: string } | null>(null)
   const visible = useCallback((o: Options) => current.current.enabled && current.current.ready
     && current.current.sessionId === o.sessionId && o.currentSessionRef.current === o.sessionId, [])
@@ -26,6 +26,7 @@ export function useGptWork(options: Options) {
   const settled = useCallback((o: Options, request: string) => {
     if (!hasSavedTurn(o.messagesRef.current, request)) return false
     if (active.current.get(o.sessionId)?.request === request) {
+      active.current.get(o.sessionId)?.accept?.()
       active.current.delete(o.sessionId)
       o.setSending(false)
     }
@@ -58,6 +59,7 @@ export function useGptWork(options: Options) {
       }
       const requestId = String(data.request_id)
       if ((request && requestId !== request) || settled(o, requestId)) return
+      if (turn?.request === requestId) turn.accept?.()
       active.current.set(o.sessionId, { request: requestId, posting: false })
       const events = (data.events || []) as WorkEvent[]
       o.refreshPermissions?.()
@@ -76,11 +78,14 @@ export function useGptWork(options: Options) {
         return
       }
       const running = !['unknown', 'revoked'].includes(data.state)
+      const attachments = turnAttachments(data.active_turn.attachments)
       o.setMessages(messages => hasSavedTurn(messages, requestId) ? messages :
         ensureGptMessages(messages, { request_id: requestId, text: data.active_turn.user_text }, data.active_turn.started_at)
           .map(message => message.requestId === requestId && message.role === 'assistant'
             ? { ...applyWorkEvents(message, events), deliveryState: running ? 'generating' : 'persistence_unknown',
-              streaming: running, deliveryNote: running ? undefined : '执行结果尚未确定，请核对原请求；不会自动重跑命令。' } : message))
+              streaming: running, deliveryNote: running ? undefined : '执行结果尚未确定，请核对原请求；不会自动重跑命令。' }
+            : message.requestId === requestId && message.role === 'user' && attachments.length
+              ? { ...message, attachments } : message))
       o.setSending(running)
     } catch {
       if (isCurrent() && request && !settled(o, request)) {
@@ -96,24 +101,33 @@ export function useGptWork(options: Options) {
     if (original) { await tick(original.request_id); return }
     const previous = active.current.get(o.sessionId)
     if (previous && !settled(o, previous.request)) { o.setError('请先核对上一项工作的执行与保存状态。'); return }
-    if (attachments.length) { o.setError('工作窗口首版请直接给出文件路径或文字指令。'); return }
-    if (!text.trim()) return
+    if (!text.trim() && !attachments.length) return
+    if (attachments.length > 4 || attachments.some(item => item.sessionId !== o.sessionId || item.cleared)) {
+      o.setError('请重新选择当前窗口的附件，每轮最多四个。'); return
+    }
     if (o.messagesRef.current.some(message => ['detached', 'persistence_unknown', 'not_saved'].includes(message.deliveryState || ''))) {
       o.setError('请先核对上一项工作的执行与保存状态。'); return
     }
     if (polling.current?.session === o.sessionId) polling.current = null
     const id = newTurnRequestId(voiceId)
-    const turn = { request: id, posting: true }
+    let accepted = false
+    const turn = { request: id, posting: true, accept: () => {
+      if (accepted) return
+      accepted = true
+      onAccepted?.()
+    } }
     active.current.set(o.sessionId, turn)
-    o.setMessages(messages => ensureGptMessages(messages, { request_id: id, text }, Date.now()))
+    o.setMessages(messages => ensureGptMessages(messages, { request_id: id, text }, Date.now())
+      .map(m => m.requestId === id && m.role === 'user' ? { ...m, attachments } : m))
     o.setSending(true); o.setDraft(''); o.setError('')
-    onAccepted?.()
     try {
       const response = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ session_id: o.sessionId, persona_id: o.personaId, request_id: id, text,
+          ...(attachments.length ? { attachment_ids: attachments.map(item => item.id) } : {}),
           expected_last_round_id: o.lastRoundIdRef.current, model: o.model, ...(o.effort ? { effort: o.effort } : {}) }) })
       const data = await response.json()
       if (!response.ok || !data.ok) throw new Error(String(data.error || '工作未受理'))
+      turn.accept()
       if (visible(o)) o.accepted()
     } catch (error) {
       if (!visible(o)) return

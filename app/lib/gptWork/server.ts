@@ -15,6 +15,7 @@ import { nativeVerdict, type ApprovalStatus } from './approval'
 export async function workControl(body: Record<string, unknown>) {
   const response = await gptGateway('work', body, AbortSignal.timeout(45000))
   const data = await response.json()
+  if (data.error === 'work_attachment_unavailable') throw new Error('附件已清除、不可读或不属于当前窗口，请重新选择。')
   if (!response.ok || !data.ok) throw new Error(typeof data.error === 'string' ? data.error : '工作服务暂不可用')
   return data
 }

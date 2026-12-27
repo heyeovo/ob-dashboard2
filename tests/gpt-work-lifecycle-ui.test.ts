@@ -168,3 +168,33 @@ it('keeps the original request locked while history is missing, then retries rea
   expect(a.messagesRef.current[1].deliveryState).toBe('saved')
   expect(a.messagesRef.current).toHaveLength(2)
 })
+
+it('keeps mixed drafts until confirmed and sends only ordered IDs, even without text', async () => {
+  const a = render('A')
+  const accepted = vi.fn()
+  const items = (['file','image'] as const).map((kind, i) => ({ id: String(i).repeat(32), sessionId: 'A',
+    kind, filename: 'private-name', byteSize: 10, sha256: '', mimeType: '' }))
+  const admit = delay()
+  const sending = a.send('', items, undefined, accepted)
+  expect(accepted).not.toHaveBeenCalled()
+  const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body))
+  expect(body.attachment_ids).toEqual(items.map(item => item.id))
+  expect(JSON.stringify(body)).not.toContain('private-name')
+  expect(a.messagesRef.current[0].attachments).toEqual(items)
+  fetchMock.mockResolvedValueOnce(running(body.request_id))
+  admit({ ok: true })
+  await sending
+  expect(accepted).toHaveBeenCalledOnce()
+})
+
+it('retains attachments after rejection and restores the unsent text', async () => {
+  const a = render('A')
+  const accepted = vi.fn()
+  fetchMock.mockResolvedValueOnce(Response.json({ ok: false, error: 'expired' }, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ ok: true, state: 'missing' }))
+  await a.send('draft', [{ kind: 'image', id: 'a'.repeat(32), sessionId: 'A', filename: 'a.png',
+    byteSize: 10, sha256: '', mimeType: 'image/png' }], undefined, accepted)
+  expect(accepted).not.toHaveBeenCalled()
+  expect(a.setDraft).toHaveBeenLastCalledWith('draft')
+  expect(a.messagesRef.current).toEqual([])
+})

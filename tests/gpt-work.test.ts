@@ -8,6 +8,11 @@ const event = (seq: number, method: string, params: Record<string, unknown>): Wo
 describe('independent GPT work protocol', () => {
   it('keeps normal chat work rejection and excludes caller-controlled proxy/ownership', () => {
     expect(parseWorkInput(input)).toEqual(input)
+    const ids = ['a'.repeat(32), 'b'.repeat(32)]
+    expect(parseWorkInput({ ...input, text: '', attachment_ids: ids }).attachment_ids).toEqual(ids)
+    for (const attachment_ids of [null, ['../file'], [...ids, ...ids], ['a','b','c','d','e'].map(x => x.repeat(32))]) {
+      expect(() => parseWorkInput({ ...input, attachment_ids })).toThrow()
+    }
     expect(() => parseWorkInput({ ...input, profile_id: 'other' })).toThrow()
     expect(() => parseWorkInput({ ...input, proxy_url: 'http://attacker' })).toThrow()
     expect(() => parseGptRequest({ ...input, mode: 'work' })).toThrow()

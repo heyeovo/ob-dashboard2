@@ -96,6 +96,25 @@ export type HavenTurnRow = {
   }>
 }
 
+export function turnAttachments(items: HavenTurnRow['attachments']): CcAttachment[] {
+  return (items || []).map(item => {
+    const kind = item.kind === 'file' ? 'file' : 'image'
+    return {
+      id: item.id,
+      sessionId: item.session_id,
+      filename: item.filename,
+      kind,
+      mimeType: item.mime_type,
+      byteSize: item.byte_size,
+      sha256: item.sha256,
+      textChars: item.text_chars || 0,
+      textTruncated: item.text_truncated === true,
+      cleared: item.cleared === true,
+      previewUrl: item.cleared ? undefined : `/api/cc-attachments/${encodeURIComponent(item.id)}?session_id=${encodeURIComponent(item.session_id)}`,
+    }
+  })
+}
+
 function normalizeRecall(value: unknown, rebuildModules = false): CcRecallInfo | null {
   if (!value || typeof value !== 'object') return null
   const raw = value as Record<string, unknown>
@@ -543,22 +562,7 @@ export function turnsToMessages(turns: HavenTurnRow[]): CcMessage[] {
       wakeEvent.wakeOps = extra.wakeOps
       continue
     }
-    const attachments: CcAttachment[] = (t.attachments || []).map(item => {
-      const kind = item.kind === 'file' ? 'file' : 'image'
-      return {
-        id: item.id,
-        sessionId: item.session_id,
-        filename: item.filename,
-        kind,
-        mimeType: item.mime_type,
-        byteSize: item.byte_size,
-        sha256: item.sha256,
-        textChars: item.text_chars || 0,
-        textTruncated: item.text_truncated === true,
-        cleared: item.cleared === true,
-        previewUrl: item.cleared ? undefined : `/api/cc-attachments/${encodeURIComponent(item.id)}?session_id=${encodeURIComponent(item.session_id)}`,
-      }
-    })
+    const attachments = turnAttachments(t.attachments)
     if (!wakeEvent && (t.user_text?.trim() || attachments.length > 0)) {
       out.push({
         id: t.user_message_id || `h${t.id}u`,
